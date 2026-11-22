@@ -105,7 +105,8 @@ Power, Mode (Auto/Cool/Dry/Fan), Fan (Auto/Thấp/Vừa/Cao), Nhiệt độ 17�
 Sleep (Bật/Tắt), Eco (Bật/Tắt), Turbo (Bật/Tắt), Clean (Bật/Tắt), Light (nút đảo),
 Swing (nút đảo), và **hẹn giờ Bật/Tắt theo hai cách** (đặt được cả hẹn Bật lẫn hẹn Tắt trong cùng một cách):
 **Sau X giờ** (30 phút/bước tới 10 giờ, 1 giờ/bước tới 24 giờ) và **Lúc hh:mm** (chính xác tới phút).
-Không có Heat (máy lạnh một chiều).
+Không có Heat (máy lạnh một chiều). Ngoài ra có **Đồng bộ trạng thái** nhập tay (không phát IR) để sửa trí nhớ
+của ESP32 khi lệch máy thật.
 
 ## Hẹn giờ
 
@@ -141,6 +142,28 @@ còn lại (đặt được "Bật 6:00, Tắt 22:00"). Giờ Bật và giờ T�
 - Chưa có giờ NTP: không đặt được hẹn giờ. Hủy hẹn giờ vẫn được.
 - Web UI chỉ gửi lệnh khi bấm **Đặt hẹn giờ** (đổi ô chọn không gửi gì), có nút **Hủy hẹn giờ**, và hiện
   "Tắt sau 1 giờ 25 phút (lúc 07:50)". Số liệu do ESP32 tính, không phụ thuộc đồng hồ trình duyệt.
+
+## Đồng bộ trạng thái (nhập tay, không phát IR)
+
+Khi dùng xen kẽ remote gốc, trí nhớ của ESP32 có thể lệch máy thật. Mỗi lần gửi IR, ESP32 gửi cả bộ
+mode/quạt/nhiệt độ theo trí nhớ của nó, nên trí nhớ sai sẽ ép máy về trạng thái sai (ví dụ máy đang Dry nhưng ESP32
+nhớ Cool thì bấm "+1°C" sẽ đưa máy về Cool).
+
+Thẻ **"Đồng bộ trạng thái (không gửi IR)"** ở cuối trang (thu gọn mặc định) cho bạn khai trạng thái THẬT của máy.
+ESP32 ghi đè trí nhớ (và lưu NVS) nhưng **không phát khung IR nào**.
+
+- **Khai được:** Nguồn, Chế độ, Quạt, Nhiệt độ, Sleep/Eco/Turbo (chọn một trong ba), và ô "Máy không còn hẹn giờ
+  'Sau X giờ'" để xóa hẹn giờ do máy đếm khỏi trí nhớ ESP32. Các ô điền sẵn theo trạng thái ESP32; mỗi lần bấm
+  "Đồng bộ vào ESP32" thay thế cả bộ, không vá từng phần.
+- **Không đụng tới:** hẹn giờ "Lúc hh:mm" (của ESP32, không phải trạng thái máy), Swing và Light (lệnh đảo, ESP32
+  không theo dõi). Không có ô Clean: nếu ESP32 đang giữ cờ Clean thì chỉ nhận khai **Tắt** (dừng Clean thì máy tắt
+  hẳn, cờ Clean bị xóa); khai Bật bị từ chối.
+- **Kiểm tra tổ hợp** (HTTP 400 kèm lý do, không đổi gì nếu sai): máy Tắt thì Sleep/Eco/Turbo phải tắt; ba cờ này
+  loại trừ nhau; Sleep chỉ ở Auto/Cool và quạt phải Auto; Eco và Turbo chỉ ở Cool; Auto/Dry không cho chọn quạt nên quạt
+  phải bằng mức ESP32 đang lưu (trừ khi bật Sleep, vì Sleep đặt quạt về Auto).
+- **Hẹn giờ "Sau X giờ" đang chạy trên máy** (đặt bằng remote gốc) không nhập được "còn bao lâu". Muốn ESP32 theo dõi
+  thì đặt lại ở thẻ Hẹn giờ (có phát IR, máy đếm lại từ đầu).
+- ESP32 không kiểm chứng được dữ liệu khai: nhập sai thì ESP32 sai theo.
 
 ## Cách firmware mô hình hoá remote
 
@@ -195,9 +218,10 @@ Suy ra từ tín hiệu thu thực tế:
 | `/api/clean` | `on` = 0/1 (bật: chỉ khi máy đang chạy; tắt: máy tắt hẳn) |
 | `/api/light` | — (lệnh đảo; phát được cả khi máy tắt và khi Clean) |
 | `/api/swing` | — |
+| `/api/sync` | **đồng bộ nhập tay, KHÔNG phát IR**: `power` 0/1, `mode` 0-3, `fan` 0-3, `temp` 17-30, `sleep`, `eco`, `turbo` 0/1, `clear_timer` 0/1 (1 = máy không còn hẹn giờ Sau X giờ). Tổ hợp không tồn tại trên remote bị từ chối |
 
-Trong lúc Clean, mọi đường dẫn trên trừ `/api/state`, `/api/clean`, `/api/light` và `/api/power?on=0`
-đều trả HTTP 400 (kể cả đặt/hủy hẹn giờ).
+Trong lúc Clean, mọi đường dẫn trên trừ `/api/state`, `/api/clean`, `/api/light`, `/api/power?on=0` và
+`/api/sync` với `power=0` đều trả HTTP 400 (kể cả đặt/hủy hẹn giờ).
 
 State JSON: `power, mode, fan, temp, sleep, eco, turbo, clean, on_timer, off_timer` (như trước) và các trường
 hẹn giờ do ESP32 tính sẵn: `kind` (0 không hẹn, 1 Sau X giờ, 2 Lúc hh:mm), `clock` (phút trong ngày hiện tại, -1 =
@@ -223,9 +247,12 @@ Bộ test không cần ESP32 hay PlatformIO. Nó gồm:
 - kiểm tra hẹn giờ theo giờ thực bằng đồng hồ giả `g_epoch` (truyền vào `AcController::begin()`): mốc kế tiếp
   của "Lúc hh:mm" (hôm nay/ngày mai/qua nửa đêm/qua ranh giới ngày UTC), đến hạn, ESP32 khởi động lại trước/sau hạn,
   hẹn bị lỡ, loại trừ hai loại hẹn giờ, giữ mốc cũ khi đổi cài đặt, chưa có giờ;
-- kiểm tra lưu/nạp NVS (stub `Preferences` giữ dữ liệu giữa các lần khởi tạo), kể cả mốc thời gian bất thường.
+- kiểm tra lưu/nạp NVS (stub `Preferences` giữ dữ liệu giữa các lần khởi tạo), kể cả mốc thời gian bất thường;
+- kiểm tra đồng bộ nhập tay `syncState()`: không phát IR, lưu NVS, mọi tổ hợp nguồn x chế độ x quạt x cờ khớp bảng quy
+  luật viết độc lập, từ chối thì state không đổi, `clear_timer`, hẹn "Lúc hh:mm" giữ nguyên, đang Clean, lệnh kế
+  tiếp dùng đúng trạng thái đã đồng bộ.
 
-Kết quả mong đợi: `462/462 dat` (chạy trong container khi phát triển; người dùng chạy xác nhận ở máy mình). Nếu file
+Kết quả mong đợi: `753/753 dat` (chạy trong container khi phát triển; người dùng chạy xác nhận ở máy mình). Nếu file
 `run.sh` mất quyền thực thi (sau khi giải nén zip), chạy `sh test/run.sh`. Chạy lại sau mỗi lần sửa `coolix_frames.h`
 hoặc `ac_controller.h`. Bộ test chỉ kiểm tra logic mã hoá, chọn khung và hẹn giờ, KHÔNG kiểm tra thời
 gian xung, mạch phát, Wi-Fi, NTP hay Web UI.
@@ -281,6 +308,9 @@ Mỗi mục đều có ca test hoặc ghi chú trong code; nếu thấy máy ph�
   ESP32 nghĩ máy đang ở đúng trạng thái đó. Với Bật khi ESP32 nghĩ máy đang chạy và đang bật Eco/Turbo, chưa biết máy
   có giữ các cờ đó không.
 
+- **Đồng bộ nhập tay** (chỉ suy ra từ các quy luật đã có, chưa có phép thử riêng): Sleep luôn đi với quạt Auto (vì
+  bật Sleep đặt quạt Auto và đổi quạt thì Sleep tự tắt); khai Tắt khi ESP32 đang giữ cờ Clean thì cờ Clean bị xóa.
+
 Chưa kiểm chứng: bản ESP32-C3 SuperMini (chưa có board, chưa viết code).
 
 Nếu máy phản ứng khác remote, thu tín hiệu mới bằng `capture/` rồi sửa đúng chỗ trong
@@ -289,7 +319,9 @@ Nếu máy phản ứng khác remote, thu tín hiệu mới bằng `capture/` r�
 ## Giới hạn của điều khiển IR một chiều
 
 - ESP32 không đọc được trạng thái thật của máy. Nếu dùng xen kẽ remote gốc, trạng
-  thái trên Web UI (nhất là nguồn, Sleep, Eco, hẹn giờ) có thể lệch máy thật.
+  thái trên Web UI (nhất là nguồn, Sleep, Eco, hẹn giờ) có thể lệch máy thật. Khi đó dùng thẻ
+  "Đồng bộ trạng thái" để khai lại trạng thái thật (xem mục Đồng bộ trạng thái); Swing và Light
+  không đồng bộ được vì ESP32 không theo dõi hai trạng thái này.
 - Nếu ESP32 nghĩ máy đang tắt nhưng máy đang bật (hoặc ngược lại), lệnh tiếp theo
   có thể cho kết quả ngược ý muốn.
 - Cờ Clean không lưu NVS. Nếu ESP32 mất điện hoặc khởi động lại giữa lúc Clean, cờ Clean

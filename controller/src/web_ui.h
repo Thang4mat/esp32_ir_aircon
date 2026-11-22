@@ -55,6 +55,8 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
   .timer-status div{margin:2px 0;}
   .timer-status .dim{color:var(--text-dim);}
   .timer-status .warn{color:var(--off);}
+  details.card summary{cursor:pointer;font-size:13px;font-weight:600;}
+  .sync-temp{font-size:24px;font-weight:600;text-align:center;margin:4px 0;}
   #status{font-size:12px;text-align:center;color:var(--text-dim);margin-top:8px;}
 </style>
 </head>
@@ -178,6 +180,40 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
     </div>
     <div class="timer-status" id="timerStatus"></div>
   </div>
+
+  <details class="card" id="syncCard">
+    <summary>Đồng bộ trạng thái (không gửi IR)</summary>
+    <p class="caption" style="margin-top:10px">Dùng khi bạn đã đổi máy bằng remote gốc nên trang này hiển thị lệch. Nhập đúng trạng thái của MÁY THẬT rồi bấm "Đồng bộ". ESP32 chỉ cập nhật trí nhớ của nó, <b>không gửi IR</b> tới máy; ESP32 không kiểm chứng được nên nhập sai thì ESP32 sẽ sai theo. Không đồng bộ Swing, Light, Clean. Hẹn giờ "Lúc hh:mm" của ESP32 được giữ nguyên.</p>
+
+    <label class="lbl">Nguồn</label>
+    <div class="row">
+      <button id="syncPowerOn" onclick="setSyncPower(true)">Bật</button>
+      <button id="syncPowerOff" onclick="setSyncPower(false)">Tắt</button>
+    </div>
+
+    <label class="lbl">Chế độ</label>
+    <div class="row" id="syncModeRow"></div>
+
+    <label class="lbl">Tốc độ quạt (Auto/Dry và Sleep: không chọn được)</label>
+    <div class="row" id="syncFanRow"></div>
+
+    <label class="lbl">Nhiệt độ</label>
+    <div class="sync-temp" id="syncTemp">-- °C</div>
+    <div class="row">
+      <button onclick="changeSyncTemp(-1)">− 1°C</button>
+      <button onclick="changeSyncTemp(1)">+ 1°C</button>
+    </div>
+
+    <label class="lbl">Tính năng đang bật trên máy (chỉ chọn được một)</label>
+    <div class="atrow"><label><input type="checkbox" id="syncSleep" onchange="setSyncFlag('sleep', this.checked)"> Sleep</label></div>
+    <div class="atrow"><label><input type="checkbox" id="syncEco" onchange="setSyncFlag('eco', this.checked)"> Eco</label></div>
+    <div class="atrow"><label><input type="checkbox" id="syncTurbo" onchange="setSyncFlag('turbo', this.checked)"> Turbo</label></div>
+
+    <label class="lbl">Hẹn giờ của máy</label>
+    <div class="atrow"><label><input type="checkbox" id="syncClearTimer"> Máy không còn hẹn giờ "Sau X giờ" (xóa khỏi ESP32)</label></div>
+
+    <div class="row timer-actions"><button onclick="applySync()">Đồng bộ vào ESP32</button></div>
+  </details>
 
   <div id="status">Đang tải trạng thái...</div>
 
@@ -343,10 +379,96 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
     if (state.missed_off >= 0) addLine(box, 'Cảnh báo: hẹn Tắt ' + hhmm(state.missed_off) + why, 'warn');
   }
 
+  // ---- Đồng bộ trạng thái (nhập tay, không gửi IR) -----------------------------
+
+  // Bản nháp riêng, vòng tự cập nhật 5 giây không đụng tới. Chỉ nạp lại từ ESP32 lúc tải trang
+  // và sau khi một lệnh có sync = true thành công (kể cả bấm Đồng bộ).
+  var draft = {power:false, mode:0, fan:0, temp:25, sleep:false, eco:false, turbo:false};
+
+  function loadSyncDraft() {
+    draft = {power:state.power, mode:state.mode, fan:state.fan, temp:state.temp,
+             sleep:state.sleep, eco:state.eco, turbo:state.turbo};
+    document.getElementById('syncClearTimer').checked = false;
+    renderSync();
+  }
+
+  // Quạt sẽ gửi lên ESP32. Sleep: quạt luôn Auto. Auto (0) và Dry (2): remote không cho chọn quạt
+  // nên giữ mức ESP32 đang lưu.
+  function draftFan() {
+    if (draft.sleep) return 0;
+    return (draft.mode === 0 || draft.mode === 2) ? state.fan : draft.fan;
+  }
+
+  // Bỏ các tính năng không tồn tại ở nguồn/chế độ đang chọn (ESP32 vẫn kiểm tra lại và báo lỗi).
+  function fixDraftFlags() {
+    if (!draft.power) { draft.sleep = false; draft.eco = false; draft.turbo = false; return; }
+    if (draft.mode !== 0 && draft.mode !== 1) draft.sleep = false;
+    if (draft.mode !== 1) { draft.eco = false; draft.turbo = false; }
+  }
+
+  function renderSync() {
+    document.getElementById('syncPowerOn').className = draft.power ? 'power-on' : '';
+    document.getElementById('syncPowerOff').className = !draft.power ? 'power-off' : '';
+
+    var modeRow = document.getElementById('syncModeRow');
+    modeRow.innerHTML = '';
+    MODES.forEach(function(m) {
+      var b = document.createElement('button');
+      b.innerText = m[1];
+      if (draft.mode === m[0]) b.className = 'active';
+      b.onclick = function() { draft.mode = m[0]; fixDraftFlags(); renderSync(); };
+      modeRow.appendChild(b);
+    });
+
+    var fanLocked = draft.sleep || draft.mode === 0 || draft.mode === 2;
+    var fanRow = document.getElementById('syncFanRow');
+    fanRow.innerHTML = '';
+    FANS.forEach(function(f) {
+      var b = document.createElement('button');
+      b.innerText = f[1];
+      if (draftFan() === f[0]) b.className = 'active';
+      b.disabled = fanLocked;
+      b.onclick = function() { draft.fan = f[0]; renderSync(); };
+      fanRow.appendChild(b);
+    });
+
+    document.getElementById('syncTemp').innerText = draft.temp + ' °C';
+    document.getElementById('syncSleep').checked = draft.sleep;
+    document.getElementById('syncEco').checked = draft.eco;
+    document.getElementById('syncTurbo').checked = draft.turbo;
+    document.getElementById('syncSleep').disabled = !draft.power || (draft.mode !== 0 && draft.mode !== 1);
+    document.getElementById('syncEco').disabled = !draft.power || draft.mode !== 1;
+    document.getElementById('syncTurbo').disabled = !draft.power || draft.mode !== 1;
+  }
+
+  function setSyncPower(on) { draft.power = on; fixDraftFlags(); renderSync(); }
+
+  function changeSyncTemp(delta) {
+    var t = draft.temp + delta;
+    if (t < 17 || t > 30) return;
+    draft.temp = t;
+    renderSync();
+  }
+
+  // Sleep, Eco, Turbo loại trừ nhau: chọn cái nào thì hai cái kia tắt.
+  function setSyncFlag(name, on) {
+    draft.sleep = false; draft.eco = false; draft.turbo = false;
+    draft[name] = on;
+    renderSync();
+  }
+
+  function applySync() {
+    call('/api/sync', {
+      power: draft.power ? 1 : 0, mode: draft.mode, fan: draftFan(), temp: draft.temp,
+      sleep: draft.sleep ? 1 : 0, eco: draft.eco ? 1 : 0, turbo: draft.turbo ? 1 : 0,
+      clear_timer: document.getElementById('syncClearTimer').checked ? 1 : 0
+    }, true, 'Đã đồng bộ vào ESP32 (không gửi IR).');
+  }
+
   // ---- Gọi ESP32 --------------------------------------------------------------
 
   // Gọi một endpoint của ESP32. Thành công: server trả state mới. Lỗi 400: hiện nguyên văn lý do.
-  // sync = true: đưa các ô nhập hẹn giờ về đúng hẹn giờ vừa đặt/hủy.
+  // sync = true: đưa các ô nhập (hẹn giờ và bản nháp đồng bộ) về đúng trạng thái ESP32 vừa trả về.
   function call(path, params, sync, okMsg) {
     var qs = new URLSearchParams(params).toString();
     setStatus('Đang gửi lệnh...');
@@ -357,7 +479,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
       })
       .then(function(s) {
         state = s; render();
-        if (sync) syncTimerInputs();
+        if (sync) { syncTimerInputs(); loadSyncDraft(); }
         setStatus(okMsg || 'Đã gửi lệnh IR.');
       })
       .catch(function(e) {
@@ -424,7 +546,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
   setTimerMode('delay');
 
   fetch('/api/state').then(function(r) { return r.json(); }).then(function(s) {
-    state = s; render(); syncTimerInputs(); setStatus('Sẵn sàng.');
+    state = s; render(); syncTimerInputs(); loadSyncDraft(); setStatus('Sẵn sàng.');
   }).catch(function() { setStatus('Lỗi kết nối tới ESP32.'); });
 </script>
 </body>

@@ -169,6 +169,22 @@ static void handleClean() {
   replyResult(ac.setClean(on));
 }
 
+// Đồng bộ nhập tay: chỉ cập nhật trí nhớ của ESP32, KHÔNG phát IR. clear_timer = 1: máy không
+// còn hẹn giờ "Sau X giờ".
+static void handleSync() {
+  bool power, sleep, eco, turbo, clear_timer;
+  int mode, fan, temp;
+  if (!argBool("power", power)) return replyBadArg("power");
+  if (!argInt("mode", mode)) return replyBadArg("mode");
+  if (!argInt("fan", fan)) return replyBadArg("fan");
+  if (!argInt("temp", temp)) return replyBadArg("temp");
+  if (!argBool("sleep", sleep)) return replyBadArg("sleep");
+  if (!argBool("eco", eco)) return replyBadArg("eco");
+  if (!argBool("turbo", turbo)) return replyBadArg("turbo");
+  if (!argBool("clear_timer", clear_timer)) return replyBadArg("clear_timer");
+  replyResult(ac.syncState(power, mode, fan, temp, sleep, eco, turbo, clear_timer));
+}
+
 static void handleSwing() { replyResult(ac.swing()); }
 
 static void handleLight() { replyResult(ac.light()); }
@@ -276,6 +292,7 @@ void setup() {
   server.on("/api/eco", HTTP_GET, handleEco);
   server.on("/api/turbo", HTTP_GET, handleTurbo);
   server.on("/api/clean", HTTP_GET, handleClean);
+  server.on("/api/sync", HTTP_GET, handleSync);
   server.on("/api/swing", HTTP_GET, handleSwing);
   server.on("/api/light", HTTP_GET, handleLight);
   server.begin();

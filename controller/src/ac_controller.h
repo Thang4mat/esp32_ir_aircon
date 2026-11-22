@@ -57,6 +57,13 @@
 //  Nguồn thủ công (setPower) xóa MỌI hẹn giờ. Đặt hẹn giờ cần có giờ thực (NTP): chưa có
 //  giờ thì từ chối. Đồng hồ được truyền vào begin() (ClockFn) để test PC dùng đồng hồ giả.
 //
+//  ĐỒNG BỘ NHẬP TAY (syncState): khi trạng thái ESP32 nhớ lệch máy thật (ví dụ đổi bằng remote
+//  gốc), người dùng khai trạng thái THẬT của máy, ESP32 ghi đè trí nhớ và KHÔNG phát IR.
+//  Thay thế toàn bộ power/mode/fan/temp/sleep/eco/turbo; tùy chọn xóa hẹn giờ "Sau X giờ"
+//  khỏi trí nhớ. Không đụng tới hẹn "Lúc hh:mm" (của ESP32), Swing, Light. Không có ô Clean:
+//  đang Clean thì chỉ nhận power = false (dừng Clean thì máy tắt hẳn, cờ Clean bị xóa).
+//  ESP32 không kiểm chứng được dữ liệu khai báo, chỉ kiểm tra tổ hợp có tồn tại trên remote không.
+//
 //  Các hàm set*() trả về nullptr nếu OK, hoặc chuỗi lỗi (HTTP 400) nếu không
 //  hợp lệ — không tự sửa giá trị sai.
 // =============================================================================
@@ -319,6 +326,26 @@ class AcController {
     return nullptr;
   }
 
+  // Đồng bộ nhập tay (xem ghi chú đầu file): chỉ ghi trí nhớ, KHÔNG phát IR.
+  // clear_timer = true: máy không còn hẹn giờ "Sau X giờ" (xóa khỏi trí nhớ, không phát gì).
+  const char* syncState(bool power, int mode, int fan, int temp, bool sleep, bool eco, bool turbo,
+                        bool clear_timer) {
+    if (const char* e = syncError(power, mode, fan, temp, sleep, eco, turbo)) return e;
+    st_.power = power;
+    st_.mode = static_cast<uint8_t>(mode);
+    st_.fan = static_cast<uint8_t>(fan);
+    st_.temp = static_cast<uint8_t>(temp);
+    st_.sleep = sleep;
+    st_.eco = eco;
+    st_.turbo = turbo;
+    st_.clean = false;  // syncError() chỉ cho qua khi power = false nếu đang Clean
+    if (clear_timer) clearDelayTimers();
+    commit();
+    Serial.printf("[AC] Đồng bộ (không phát IR): power=%d mode=%d fan=%d temp=%d sleep=%d eco=%d turbo=%d clear_timer=%d\n",
+                  power, mode, fan, temp, sleep, eco, turbo, clear_timer);
+    return nullptr;
+  }
+
   // Số liệu hẹn giờ cho Web UI. Chưa có giờ thực thì clock = -1 và không tính được mốc.
   TimerInfo timerInfo() const {
     TimerInfo i;
@@ -363,6 +390,26 @@ class AcController {
 
   const char* rejectIfCleaning() const {
     return st_.clean ? "Đang Clean: máy chỉ nhận nút Clean, Tắt nguồn và Light." : nullptr;
+  }
+
+  // Tổ hợp khai báo của syncState() có tồn tại trên remote không (quy luật ở ghi chú đầu file).
+  // Auto/Dry không cho chọn quạt nên quạt phải bằng mức đã lưu, trừ khi bật Sleep (Sleep đặt quạt
+  // về Auto). Sleep luôn đi với quạt Auto vì đổi quạt thì Sleep tự tắt.
+  const char* syncError(bool power, int mode, int fan, int temp, bool sleep, bool eco, bool turbo) const {
+    if (mode < coolix::kModeAuto || mode > coolix::kModeFan) return "Chế độ không hợp lệ (0-3).";
+    if (fan < coolix::kFanAuto || fan > coolix::kFanHigh) return "Tốc độ quạt không hợp lệ (0-3).";
+    if (temp < AC_TEMP_MIN || temp > AC_TEMP_MAX) return "Nhiệt độ ngoài khoảng 17-30°C.";
+    if (st_.clean && power) return "Đang Clean: chỉ đồng bộ được trạng thái Tắt.";
+    const bool fanLocked = mode == coolix::kModeAuto || mode == coolix::kModeDry;
+    if (fanLocked && !sleep && fan != st_.fan) return "Không đổi được tốc độ quạt ở chế độ Auto và Dry.";
+    if (!power && (sleep || eco || turbo)) return "Máy tắt thì Sleep, Eco, Turbo phải tắt.";
+    if ((sleep ? 1 : 0) + (eco ? 1 : 0) + (turbo ? 1 : 0) > 1) return "Sleep, Eco, Turbo không bật cùng lúc.";
+    if (sleep && mode != coolix::kModeAuto && mode != coolix::kModeCool)
+      return "Sleep chỉ dùng được ở chế độ Auto và Cool.";
+    if (sleep && fan != coolix::kFanAuto) return "Sleep: tốc độ quạt phải là Auto.";
+    if (eco && mode != coolix::kModeCool) return "Eco chỉ dùng được ở chế độ Cool.";
+    if (turbo && mode != coolix::kModeCool) return "Turbo chỉ dùng được ở chế độ Cool.";
+    return nullptr;
   }
 
   static bool valid(const AcState& s) {
