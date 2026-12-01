@@ -43,7 +43,7 @@
 // MAC Wi-Fi (station) của node C3, 6 byte hex. Lấy từ Serial của C3 lúc khởi động
 // ("[ESPNOW] MAC của node này: ..."), hoặc từ log "[ESPNOW] Từ chối gói ... từ MAC" của DevKit.
 // Chưa điền (toàn 0) thì mọi gói bị từ chối; chỉ gói từ đúng MAC này được nhận.
-#define SENSOR_NODE_MAC 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+#define SENSOR_NODE_MAC 0x14, 0x63, 0x93, 0x91, 0x74, 0xD0
 // Quá khoảng này không có gói hợp lệ thì dữ liệu cảm biến coi là cũ (stale). Node gửi mỗi ~32 giây.
 #define SENSOR_STALE_MS 180000UL
 // Chống lặp log: tối đa một dòng log "từ chối gói" trong khoảng này.
