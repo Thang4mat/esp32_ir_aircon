@@ -39,6 +39,16 @@
 // Sau Wi-Fi quá 30 giây vẫn chưa có giờ thì in cảnh báo trên Serial (hẹn giờ sẽ bị từ chối).
 #define NTP_WARN_TIMEOUT_MS 30000UL
 
+// Cảm biến phòng: node ESP32-C3 + SHT40 gửi nhiệt độ/độ ẩm qua ESP-NOW (không qua router).
+// MAC Wi-Fi (station) của node C3, 6 byte hex. Lấy từ Serial của C3 lúc khởi động
+// ("[ESPNOW] MAC của node này: ..."), hoặc từ log "[ESPNOW] Từ chối gói ... từ MAC" của DevKit.
+// Chưa điền (toàn 0) thì mọi gói bị từ chối; chỉ gói từ đúng MAC này được nhận.
+#define SENSOR_NODE_MAC 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+// Quá khoảng này không có gói hợp lệ thì dữ liệu cảm biến coi là cũ (stale). Node gửi mỗi ~32 giây.
+#define SENSOR_STALE_MS 180000UL
+// Chống lặp log: tối đa một dòng log "từ chối gói" trong khoảng này.
+#define SENSOR_REJECT_LOG_INTERVAL_MS 10000UL
+
 // ---------------------------------------------------------------------------
 // GHI CHU PHAN CUNG MACH PHAT IR (tham khao khi doi linh kien, khong dung trong
 // code — cac gia tri nay chi anh huong dong dien thuc te qua LED, khong lien

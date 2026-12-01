@@ -43,6 +43,8 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
   button.active{background:var(--accent);color:var(--accent-text);}
   button.power-on{background:var(--on);color:#fff;}
   button.power-off{background:var(--off);color:#fff;}
+  .sensor-vals{display:flex;justify-content:space-around;font-size:28px;font-weight:600;margin:6px 0 4px;}
+  #sensorInfo.warn{color:var(--off);}
   #temp{font-size:32px;font-weight:600;text-align:center;margin:6px 0;}
   select,input[type=number],input[type=time]{background:var(--btn-bg);color:var(--btn-text);border:none;
          border-radius:8px;padding:8px 10px;font-size:14px;width:100%;}
@@ -65,6 +67,12 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
     <span style="width:70px"></span>
     <h1>Điều khiển máy lạnh Midea</h1>
     <button class="theme-btn" id="themeBtn" onclick="toggleTheme()">🌙</button>
+  </div>
+
+  <div class="card">
+    <h2>Cảm biến phòng</h2>
+    <div class="sensor-vals"><span id="roomT">-- °C</span><span id="roomH">-- %</span></div>
+    <div class="caption" id="sensorInfo">Đang tải...</div>
   </div>
 
   <div class="card">
@@ -223,7 +231,8 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
   var state = {power:false, mode:0, fan:0, temp:25, sleep:false, eco:false,
                turbo:false, clean:false, on_timer:0, off_timer:0,
                kind:0, clock:-1, on_left:0, off_left:0, on_due:-1, off_due:-1,
-               missed_on:-1, missed_off:-1};
+               missed_on:-1, missed_off:-1,
+               sensor:0, room_t100:0, room_h100:0, sensor_age:0, bat_mv:0, bat_usb:false, bat_crit:false};
   var timerMode = 'delay';
 
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -246,6 +255,32 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
       o.innerText = v === 0 ? 'Không hẹn' : timerLabel(v);
       sel.appendChild(o);
     });
+  }
+
+  function ageText(sec) {
+    return sec < 60 ? sec + ' giây' : Math.floor(sec / 60) + ' phút';
+  }
+
+  // sensor: 0 = chưa nhận gói nào, 1 = ok, 2 = mất tín hiệu (số đo cũ không được hiển thị).
+  function renderSensor() {
+    var ok = state.sensor === 1;
+    document.getElementById('roomT').innerText = ok ? (state.room_t100 / 100).toFixed(1) + ' °C' : '-- °C';
+    document.getElementById('roomH').innerText = ok ? (state.room_h100 / 100).toFixed(1) + ' %' : '-- %';
+    var info = document.getElementById('sensorInfo');
+    var text, warn = false;
+    if (state.sensor === 0) {
+      text = 'Chưa nhận dữ liệu từ cảm biến.';
+    } else if (state.sensor === 2) {
+      text = 'Mất tín hiệu cảm biến (gói cuối cách đây ' + ageText(state.sensor_age) + ').';
+      warn = true;
+    } else {
+      text = 'Cập nhật ' + ageText(state.sensor_age) + ' trước.';
+      if (state.bat_usb) text += ' Cảm biến đang cắm nguồn.';
+      else if (state.bat_crit) { text += ' Pin cảm biến yếu, cần sạc.'; warn = true; }
+      else text += ' Pin cảm biến ' + (state.bat_mv / 1000).toFixed(2) + ' V.';
+    }
+    info.innerText = text;
+    info.className = warn ? 'caption warn' : 'caption';
   }
 
   function setStatus(text) { document.getElementById('status').innerText = text; }
@@ -519,6 +554,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
         var timerChanged = timerSig(s) !== timerSig(state);
         state = s;
         if (controlChanged) render(); else renderTimerStatus();
+        renderSensor();
         if (timerChanged) syncTimerInputs();
       })
       .catch(function() { setStatus('Lỗi kết nối tới ESP32.'); });
@@ -546,7 +582,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
   setTimerMode('delay');
 
   fetch('/api/state').then(function(r) { return r.json(); }).then(function(s) {
-    state = s; render(); syncTimerInputs(); loadSyncDraft(); setStatus('Sẵn sàng.');
+    state = s; render(); renderSensor(); syncTimerInputs(); loadSyncDraft(); setStatus('Sẵn sàng.');
   }).catch(function() { setStatus('Lỗi kết nối tới ESP32.'); });
 </script>
 </body>

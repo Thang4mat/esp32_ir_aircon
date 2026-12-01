@@ -13,11 +13,21 @@
 #include <IRsend.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_arduino_version.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
 #include <time.h>
 
 #include "ac_controller.h"
 #include "config.h"
+#include "sensor_link.h"
 #include "web_ui.h"
+
+// Chữ ký callback ESP-NOW bên dưới là của Arduino-ESP32 2.x (IDF 4.4). Core 3.x đổi chữ ký:
+// báo lỗi biên dịch thay vì chạy sai. platformio.ini ghim platform để luôn dùng core 2.x.
+#if ESP_ARDUINO_VERSION_MAJOR != 2
+#error "main.cpp viết cho Arduino-ESP32 2.x. Xem platformio.ini (platform ghim 7.0.1)."
+#endif
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -36,6 +46,16 @@ static bool mdns_active = false;
 static uint32_t ntp_start_ms = 0;
 static bool ntp_synced = false;
 static bool ntp_warned = false;
+// Cảm biến phòng (ESP-NOW). Callback nhận chạy ở task Wi-Fi, loop() chạy ở task khác, nên mọi
+// truy cập sensor_link đều nằm trong sensor_mux. Lấy millis() BÊN TRONG vùng khóa để thời điểm
+// "bây giờ" luôn >= thời điểm nhận gói cuối (tránh tuổi gói bị âm -> tràn thành rất lớn).
+static const uint8_t kSensorNodeMac[6] = {SENSOR_NODE_MAC};
+static SensorLink sensor_link(kSensorNodeMac, SENSOR_STALE_MS);
+static portMUX_TYPE sensor_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t seen_rx_count = 0;
+static uint32_t seen_reject_count = 0;
+static uint32_t reject_log_ms = 0;
+static bool reject_logged = false;
 
 // ---- Giờ thực ---------------------------------------------------------------
 
@@ -77,20 +97,31 @@ static void replyBadArg(const char* name) {
   replyError(buf);
 }
 
+static SensorSnapshot sensorSnapshot() {
+  portENTER_CRITICAL(&sensor_mux);
+  const SensorSnapshot snap = sensor_link.snapshot(millis());
+  portEXIT_CRITICAL(&sensor_mux);
+  return snap;
+}
+
 static void replyState() {
   const AcState& s = ac.state();
   const TimerInfo t = ac.timerInfo();
-  char buf[512];
+  const SensorSnapshot sn = sensorSnapshot();
+  char buf[768];
   const int n = snprintf(
       buf, sizeof(buf),
       "{\"power\":%s,\"mode\":%u,\"fan\":%u,\"temp\":%u,\"sleep\":%s,\"eco\":%s,"
       "\"turbo\":%s,\"clean\":%s,\"on_timer\":%u,\"off_timer\":%u,"
       "\"kind\":%d,\"clock\":%d,\"on_left\":%lu,\"off_left\":%lu,\"on_due\":%d,\"off_due\":%d,"
-      "\"missed_on\":%d,\"missed_off\":%d}",
+      "\"missed_on\":%d,\"missed_off\":%d,\"sensor\":%d,\"room_t100\":%d,\"room_h100\":%u,\"sensor_age\":%lu,\"bat_mv\":%u,\"bat_usb\":%s,\"bat_crit\":%s}",
       s.power ? "true" : "false", s.mode, s.fan, s.temp, s.sleep ? "true" : "false",
       s.eco ? "true" : "false", s.turbo ? "true" : "false", s.clean ? "true" : "false",
       s.on_timer, s.off_timer, t.kind, t.clock, static_cast<unsigned long>(t.on_left),
-      static_cast<unsigned long>(t.off_left), t.on_due, t.off_due, t.missed_on, t.missed_off);
+      static_cast<unsigned long>(t.off_left), t.on_due, t.off_due, t.missed_on, t.missed_off,
+      static_cast<int>(sn.status), sn.temp_x100, sn.hum_x100,
+      static_cast<unsigned long>(sn.age_ms / 1000), sn.battery_mv, sn.usb ? "true" : "false",
+      sn.critical ? "true" : "false");
   if (n < 0 || n >= static_cast<int>(sizeof(buf))) {
     server.send(500, "text/plain; charset=utf-8", "State JSON vượt bộ đệm.");
     return;
@@ -250,6 +281,77 @@ static void startMdns() {
   Serial.printf("[mDNS] Sẵn sàng tại http://%s.local\n", MDNS_HOSTNAME);
 }
 
+// ---- ESP-NOW (cảm biến phòng) ------------------------------------------------
+
+static void onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
+  portENTER_CRITICAL(&sensor_mux);
+  sensor_link.onPacket(mac, data, len, millis());
+  portEXIT_CRITICAL(&sensor_mux);
+}
+
+static void printMac(const uint8_t* m) {
+  Serial.printf("%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+// Gọi một lần trong setup() SAU KHI Wi-Fi đã nối: ESP-NOW nhận trên kênh của router, và Wi-Fi
+// của DevKit không bao giờ bị tắt/bật lại trong loop() (chỉ tự nối lại) nên đăng ký một lần là đủ.
+static void startEspNow() {
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  uint8_t channel = 0;
+  wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+  esp_wifi_get_channel(&channel, &second);
+  Serial.print("[ESPNOW] MAC của DevKit (điền vào ESPNOW_PEER_MAC của node cảm biến): ");
+  printMac(mac);
+  Serial.printf("\n[ESPNOW] Kênh Wi-Fi hiện tại: %u (ESPNOW_CHANNEL của node phải bằng số này)\n",
+                channel);
+  Serial.print("[ESPNOW] Chỉ nhận gói từ node có MAC: ");
+  printMac(kSensorNodeMac);
+  Serial.println();
+
+  if (esp_now_init() != ESP_OK || esp_now_register_recv_cb(onEspNowRecv) != ESP_OK) {
+    Serial.println("[ESPNOW] LỖI: không khởi động được ESP-NOW, khởi động lại.");
+    delay(1000);
+    ESP.restart();
+  }
+}
+
+static const char* rxReason(SensorRx r) {
+  switch (r) {
+    case SensorRx::WrongSender: return "sai MAC người gửi";
+    case SensorRx::BadLength: return "sai độ dài gói";
+    case SensorRx::BadVersion: return "sai version gói";
+    case SensorRx::BadFlags: return "cờ lạ";
+    case SensorRx::BadRange: return "giá trị ngoài dải";
+    case SensorRx::Accepted: break;
+  }
+  return "";
+}
+
+// Gọi mỗi vòng loop(): ghi log khi có gói mới. Callback không được in log (chạy ở task Wi-Fi).
+static void reportSensor() {
+  portENTER_CRITICAL(&sensor_mux);
+  const SensorEvents ev = sensor_link.events();
+  const SensorSnapshot sn = sensor_link.snapshot(millis());
+  portEXIT_CRITICAL(&sensor_mux);
+
+  if (ev.rx_count != seen_rx_count) {
+    seen_rx_count = ev.rx_count;
+    Serial.printf("[ESPNOW] Nhận: T=%.2f C  RH=%.2f %%  pin=%u mV%s%s\n",
+                  sn.temp_x100 / 100.0, sn.hum_x100 / 100.0, sn.battery_mv,
+                  sn.usb ? "  (đang cắm nguồn)" : "", sn.critical ? "  (pin yếu)" : "");
+  }
+  if (ev.reject_count != seen_reject_count &&
+      (!reject_logged || millis() - reject_log_ms >= SENSOR_REJECT_LOG_INTERVAL_MS)) {
+    seen_reject_count = ev.reject_count;
+    reject_log_ms = millis();
+    reject_logged = true;
+    Serial.printf("[ESPNOW] Từ chối gói (%s) từ MAC ", rxReason(ev.last_reject));
+    printMac(ev.last_reject_mac);
+    Serial.printf(" (tổng %lu gói bị từ chối)\n", static_cast<unsigned long>(ev.reject_count));
+  }
+}
+
 // ---- NTP --------------------------------------------------------------------
 
 // Chỉ log chẩn đoán, không có đường dự phòng: chưa có giờ thì hẹn giờ bị từ chối (HTTP 400).
@@ -275,6 +377,7 @@ void setup() {
   ac.begin(irsend, nowEpoch);
 
   connectWiFiOrRestart();
+  startEspNow();
 
   // Gọi một lần sau khi Wi-Fi đã nối (connectWiFiOrRestart() chờ tới khi nối được).
   // SNTP của lwIP tự đồng bộ lại định kỳ, kể cả sau khi Wi-Fi rớt rồi nối lại.
@@ -303,6 +406,7 @@ void loop() {
   server.handleClient();
   ac.update();
   reportNtp();
+  reportSensor();
 
   // Khởi động mDNS mỗi lần Wi-Fi chuyển từ "chưa nối" sang "đã nối" (lần đầu và mọi lần
   // nối lại), vì responder mDNS có thể ngừng phục vụ sau khi mạng đổi trạng thái.
