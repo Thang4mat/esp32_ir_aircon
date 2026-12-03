@@ -87,13 +87,16 @@ esp32_ir_aircon/
 ├── test/                            # bộ test chạy trên PC (không cần ESP32)
 │   ├── run.sh                       # biên dịch và chạy test
 │   ├── test_controller.cpp          # đối chiếu khung IR với tín hiệu thu + kịch bản trạng thái + hẹn giờ + NVS
+│   ├── test_sensor_link.cpp         # gói ESP-NOW cảm biến + logic nhận (none/ok/stale, lọc MAC)
 │   └── stub/                        # giả lập Arduino.h, IRsend.h, Preferences.h (kho NVS dùng chung)
 └── controller/                      # ESP32 DevKit V1 — firmware chính
     ├── platformio.ini
     └── src/
-        ├── main.cpp                 # Wi-Fi + NTP + HTTP, nối các phần với nhau
+        ├── main.cpp                 # Wi-Fi + NTP + HTTP + ESP-NOW, nối các phần với nhau
         ├── ac_controller.h          # trạng thái, lưu NVS, hẹn giờ, chọn khung IR nào để gửi
         ├── coolix_frames.h          # mã hoá khung IR (thuần tính toán)
+        ├── sensor_packet.h          # gói ESP-NOW 8 byte từ node cảm biến (bản gốc; repo sht40 giữ bản copy giống hệt)
+        ├── sensor_link.h            # nhận số đo phòng: lọc MAC/version/dải giá trị, trạng thái none/ok/stale (thuần logic)
         ├── web_ui.h                 # trang Web UI (PROGMEM)
         ├── config.h                 # chân GPIO, hằng số, NTP/múi giờ
         └── secrets.h.example        # mẫu Wi-Fi, copy thành secrets.h rồi điền thật
@@ -228,7 +231,45 @@ hẹn giờ do ESP32 tính sẵn: `kind` (0 không hẹn, 1 Sau X giờ, 2 Lúc 
 chưa có giờ), `on_left`/`off_left` (giây còn lại), `on_due`/`off_due` (phút trong ngày của giờ đến hạn, -1 = không
 hẹn), `missed_on`/`missed_off` (phút trong ngày của hẹn không được thực hiện, -1 = không có).
 
+Cảm biến phòng (từ node ESP-NOW, xem mục "Cảm biến phòng"): `sensor` (0 chưa nhận gói nào, 1 ok, 2 mất tín hiệu),
+`room_t100` (nhiệt độ x100, °C), `room_h100` (độ ẩm x100, %), `sensor_age` (giây kể từ gói hợp lệ cuối),
+`bat_mv` (điện áp pin của node, mV), `bat_usb` (node đang cắm nguồn: điện áp pin không đáng tin), `bat_crit`
+(pin node dưới ngưỡng an toàn). Khi `sensor` ≠ 1, `room_*` và `bat_*` là giá trị cũ hoặc 0 và không được dùng.
+
 Tham số thiếu, không phải số hoặc ngoài khoảng đều bị từ chối, không tự sửa.
+
+## Cảm biến phòng (ESP-NOW từ node ESP32-C3 + SHT40)
+
+Cảm biến SHT40 đặt xa luồng gió máy lạnh, chạy riêng trên ESP32-C3 SuperMini (repo `sht40`). Node gửi nhiệt độ,
+độ ẩm và điện áp pin tới DevKit qua **ESP-NOW** (không qua router), khoảng 32 giây một lần. DevKit chỉ **hiển thị**
+số đo trên Web UI (thẻ "Cảm biến phòng" ở đầu trang) và đưa vào `/api/state`; chưa tự điều khiển máy lạnh.
+
+- **Gói tin** (`sensor_packet.h`): 8 byte gồm `version`, nhiệt độ x100 (int16), độ ẩm x100 (uint16), pin mV (uint16),
+  cờ (USB, pin yếu). Bản gốc ở repo này; repo `sht40` giữ bản copy giống hệt (kiểm bằng `diff`, lệnh ghi trong file).
+- **Chỉ nhận gói hợp lệ từ đúng node:** DevKit bỏ gói sai MAC người gửi (`SENSOR_NODE_MAC`), sai độ dài, sai
+  `version`, cờ lạ hoặc số đo ngoài dải SHT40 (-40..125 °C, 0..100 %). Gói bị bỏ được ghi log (tối đa một dòng mỗi 10 giây)
+  và không làm mới đồng hồ "mất tín hiệu". Không mã hóa gói.
+- **Ba trạng thái:** `none` (chưa nhận gói nào từ lúc khởi động; dữ liệu chỉ nằm trong RAM), `ok`, `stale` (quá
+  `SENSOR_STALE_MS` = 3 phút không có gói hợp lệ). Web UI chỉ hiện số đo khi `ok`; `none`/`stale` hiện `--`.
+- **Kênh Wi-Fi:** ESP-NOW chạy trên kênh của router. **Đặt router ở kênh 2.4 GHz cố định** (không để Auto; nên 1, 6
+  hoặc 11). Router đổi kênh thì node gửi trượt, DevKit báo mất tín hiệu sau 3 phút. DevKit in kênh hiện tại khi khởi động
+  (`[ESPNOW] Kênh Wi-Fi hiện tại: N`), `ESPNOW_CHANNEL` bên node phải bằng số đó.
+- **Chân và radio:** không dùng thêm chân GPIO nào. `WiFi.setSleep(false)` đã có sẵn (cần để nhận ESP-NOW ổn định
+  khi đang nối router).
+- **Core Arduino:** `platformio.ini` ghim `espressif32@7.0.1` (Arduino-ESP32 2.x), cùng bản với repo `sht40`, vì chữ
+  ký callback ESP-NOW của core 3.x khác. `main.cpp` báo lỗi biên dịch nếu gặp core khác.
+
+### Ghép đôi hai board (làm một lần)
+
+Hai bên cần MAC của nhau, nên có một vòng nạp thêm:
+
+1. Nạp DevKit (`controller/`). Mở Serial Monitor, ghi lại `[ESPNOW] MAC của DevKit ...` và `Kênh Wi-Fi hiện tại`.
+2. Trong repo `sht40`, điền `ESPNOW_PEER_MAC` (MAC của DevKit) và `ESPNOW_CHANNEL` vào `src/config.h`, nạp C3. Ghi lại
+   `[ESPNOW] MAC of this node ...` trên Serial của C3.
+3. Điền MAC của C3 vào `SENSOR_NODE_MAC` trong `controller/src/config.h`, nạp lại DevKit.
+
+Chưa điền `SENSOR_NODE_MAC` thì DevKit ghi log `[ESPNOW] Từ chối gói (sai MAC người gửi) từ MAC ...` kèm MAC của
+node: có thể lấy MAC từ dòng này. Khi chạy đúng, Serial DevKit in `[ESPNOW] Nhận: T=... RH=...` mỗi ~32 giây.
 
 ## Chạy test trên PC
 
@@ -252,10 +293,14 @@ Bộ test không cần ESP32 hay PlatformIO. Nó gồm:
   luật viết độc lập, từ chối thì state không đổi, `clear_timer`, hẹn "Lúc hh:mm" giữ nguyên, đang Clean, lệnh kế
   tiếp dùng đúng trạng thái đã đồng bộ.
 
-Kết quả mong đợi: `753/753 dat` (chạy trong container khi phát triển; người dùng chạy xác nhận ở máy mình). Nếu file
+- (`test/test_sensor_link.cpp`) gói ESP-NOW cảm biến: bố cục byte tính tay độc lập, làm tròn, từ chối số đo ngoài dải
+  SHT40, từng lý do từ chối khi giải mã, lọc MAC (sai bất kỳ byte nào), gói xấu không ghi đè số đo tốt, biên `stale`
+  (đúng 180000 ms vẫn ok, quá 1 ms là stale), hồi phục khi có gói mới, `millis()` tràn.
+
+Kết quả mong đợi: `753/753 dat` rồi `112/112 dat (sensor_link)` (chạy trong container khi phát triển; người dùng chạy xác nhận ở máy mình). Nếu file
 `run.sh` mất quyền thực thi (sau khi giải nén zip), chạy `sh test/run.sh`. Chạy lại sau mỗi lần sửa `coolix_frames.h`
-hoặc `ac_controller.h`. Bộ test chỉ kiểm tra logic mã hoá, chọn khung và hẹn giờ, KHÔNG kiểm tra thời
-gian xung, mạch phát, Wi-Fi, NTP hay Web UI.
+hoặc `ac_controller.h`. Bộ test chỉ kiểm tra logic mã hoá, chọn khung, hẹn giờ và xử lý gói cảm biến, KHÔNG kiểm tra thời
+gian xung, mạch phát, Wi-Fi, NTP, ESP-NOW thật hay Web UI.
 
 ## Đã kiểm chứng
 
