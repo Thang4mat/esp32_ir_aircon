@@ -26,7 +26,11 @@
 //   - Tắt máy xóa Sleep, Eco, Turbo và mọi hẹn giờ; mức quạt giữ nguyên.
 //   - Swing = lệnh đảo trạng thái, không mang cài đặt.
 //   - Light = lệnh đảo đèn hiển thị, không mang cài đặt, phát được cả khi máy tắt
-//     (máy chỉ bíp) và cả trong lúc Clean (máy đổi đèn). ESP32 không lưu trạng thái Light.
+//     (máy chỉ bíp) và cả trong lúc Clean (máy đổi đèn). ESP32 chỉ ƯỚC TÍNH đèn bằng cờ `light`
+//     (lưu NVS, mặc định sáng): light() đảo cờ; cờ = true CHỈ khi ESP32 thấy power chuyển tắt -> bật
+//     (nút Nguồn, hẹn "Lúc hh:mm" Bật, hẹn "Sau X giờ" Bật); ESP32 đã nghĩ máy chạy thì không đặt
+//     (người dùng thử 2026-12-03: hẹn Bật tới giờ khi máy đã chạy sẵn thì đèn không sáng lại).
+//     autoSetTemp(): "Tự điều chỉnh" gửi một lệnh Light trước lần chỉnh nếu cờ = true, rồi cờ = false.
 //   - Turbo = lệnh đảo, ESP32 giữ cờ. Chỉ có ở Cool (máy đang bật). Bật Turbo tắt
 //     Sleep và Eco; ngược lại bật Sleep, Eco hoặc Clean tắt Turbo. Đổi nhiệt độ và
 //     đặt hẹn giờ giữ Turbo; đổi chế độ hoặc tốc độ quạt, và tắt máy, xóa Turbo.
@@ -59,8 +63,8 @@
 //
 //  ĐỒNG BỘ NHẬP TAY (syncState): khi trạng thái ESP32 nhớ lệch máy thật (ví dụ đổi bằng remote
 //  gốc), người dùng khai trạng thái THẬT của máy, ESP32 ghi đè trí nhớ và KHÔNG phát IR.
-//  Thay thế toàn bộ power/mode/fan/temp/sleep/eco/turbo; tùy chọn xóa hẹn giờ "Sau X giờ"
-//  khỏi trí nhớ. Không đụng tới hẹn "Lúc hh:mm" (của ESP32), Swing, Light. Không có ô Clean:
+//  Thay thế toàn bộ power/mode/fan/temp/sleep/eco/turbo/light; tùy chọn xóa hẹn giờ "Sau X giờ"
+//  khỏi trí nhớ. Không đụng tới hẹn "Lúc hh:mm" (của ESP32) và Swing. Không có ô Clean:
 //  đang Clean thì chỉ nhận power = false (dừng Clean thì máy tắt hẳn, cờ Clean bị xóa).
 //  ESP32 không kiểm chứng được dữ liệu khai báo, chỉ kiểm tra tổ hợp có tồn tại trên remote không.
 //
@@ -87,6 +91,7 @@ struct AcState {
   bool eco = false;
   bool turbo = false;
   bool clean = false;      // chỉ trong RAM, không lưu NVS
+  bool light = true;       // đèn hiển thị đang sáng: ƯỚC TÍNH (lưu NVS), xem ghi chú đầu file
   uint16_t on_timer = 0;   // phút, hẹn "Sau X giờ" (máy đếm), 0 = không hẹn
   uint16_t off_timer = 0;  // phút, hẹn "Sau X giờ" (máy đếm), 0 = không hẹn
   uint32_t t_start = 0;    // epoch lúc gửi khung hẹn giờ "Sau X giờ"; 0 khi không có hẹn đó
@@ -122,6 +127,7 @@ class AcController {
     st_.sleep = prefs_.getBool("sleep", false);
     st_.eco = prefs_.getBool("eco", false);
     st_.turbo = prefs_.getBool("turbo", false);
+    st_.light = prefs_.getBool("light", true);
     st_.on_timer = prefs_.getUShort("on_timer", 0);
     st_.off_timer = prefs_.getUShort("off_timer", 0);
     st_.t_start = prefs_.getUInt("t_start", 0);
@@ -151,6 +157,7 @@ class AcController {
     if (on) {
       if (const char* e = rejectIfCleaning()) return e;
     }
+    if (on && !st_.power) st_.light = true;  // máy tắt -> bật: đèn sáng lại
     st_.power = on;
     // Nguồn thủ công hủy mọi hẹn giờ. Khung Bật là khung trạng thái thường nên cũng
     // hủy hẹn giờ trên máy.
@@ -285,9 +292,23 @@ class AcController {
   }
 
   // Đèn hiển thị: lệnh đảo, phát được cả khi máy tắt (máy chỉ bíp) và cả trong lúc Clean.
+  // ESP32 chỉ ước tính trạng thái đèn: mỗi lần bấm đảo cờ `light`.
   const char* light() {
     send48(coolix::wire(coolix::kLightCode), 1);
+    st_.light = !st_.light;
+    commit();
     return nullptr;
+  }
+
+  // Dành cho "Tự điều chỉnh" (room_adjust.h): đặt nhiệt độ mới giữ nguyên mode/quạt. Nếu đèn
+  // hiển thị đang sáng (ước tính) thì gửi MỘT lệnh Light ngay trước để lần chỉnh này không bíp
+  // lặp lại; sau đó đèn coi như tắt. Chỉ dùng khi máy đang chạy.
+  const char* autoSetTemp(int temp) {
+    if (const char* e = rejectIfCleaning()) return e;
+    if (!st_.power) return "Máy đang tắt, không tự chỉnh nhiệt độ.";
+    if (temp < AC_TEMP_MIN || temp > AC_TEMP_MAX) return "Nhiệt độ ngoài khoảng 17-30°C.";
+    if (st_.light) light();
+    return setClimate(st_.mode, st_.fan, temp);
   }
 
   // Turbo là lệnh đảo nên chỉ phát khi cờ thật sự đổi (bật khi đã bật = không phát).
@@ -329,7 +350,7 @@ class AcController {
   // Đồng bộ nhập tay (xem ghi chú đầu file): chỉ ghi trí nhớ, KHÔNG phát IR.
   // clear_timer = true: máy không còn hẹn giờ "Sau X giờ" (xóa khỏi trí nhớ, không phát gì).
   const char* syncState(bool power, int mode, int fan, int temp, bool sleep, bool eco, bool turbo,
-                        bool clear_timer) {
+                        bool light, bool clear_timer) {
     if (const char* e = syncError(power, mode, fan, temp, sleep, eco, turbo)) return e;
     st_.power = power;
     st_.mode = static_cast<uint8_t>(mode);
@@ -338,11 +359,12 @@ class AcController {
     st_.sleep = sleep;
     st_.eco = eco;
     st_.turbo = turbo;
+    st_.light = light;
     st_.clean = false;  // syncError() chỉ cho qua khi power = false nếu đang Clean
     if (clear_timer) clearDelayTimers();
     commit();
-    Serial.printf("[AC] Đồng bộ (không phát IR): power=%d mode=%d fan=%d temp=%d sleep=%d eco=%d turbo=%d clear_timer=%d\n",
-                  power, mode, fan, temp, sleep, eco, turbo, clear_timer);
+    Serial.printf("[AC] Đồng bộ (không phát IR): power=%d mode=%d fan=%d temp=%d sleep=%d eco=%d turbo=%d light=%d clear_timer=%d\n",
+                  power, mode, fan, temp, sleep, eco, turbo, light, clear_timer);
     return nullptr;
   }
 
@@ -438,6 +460,7 @@ class AcController {
     prefs_.putBool("sleep", st_.sleep);
     prefs_.putBool("eco", st_.eco);
     prefs_.putBool("turbo", st_.turbo);
+    prefs_.putBool("light", st_.light);
     prefs_.putUShort("on_timer", st_.on_timer);
     prefs_.putUShort("off_timer", st_.off_timer);
     prefs_.putUInt("t_start", st_.t_start);
@@ -564,6 +587,7 @@ class AcController {
       if (!onReady && !offReady) break;
       changed = true;
       if (onReady && (!offReady || delayDue(st_.on_timer) <= delayDue(st_.off_timer))) {
+        if (!st_.power) st_.light = true;  // máy tắt -> bật: đèn sáng lại
         st_.power = true;
         st_.on_timer = 0;
       } else {
@@ -593,6 +617,7 @@ class AcController {
           missed_on_ = static_cast<int16_t>(minuteOfDay(at));
           Serial.printf("[AC] Hẹn Bật %02d:%02d không được thực hiện.\n", minuteOfDay(at) / 60, minuteOfDay(at) % 60);
         } else {
+          if (!st_.power) st_.light = true;  // máy tắt -> bật: đèn sáng lại
           st_.power = true;  // như nút Nguồn: khung trạng thái thường, phát dù ESP32 nghĩ máy đang bật
           sendState();
         }

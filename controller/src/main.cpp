@@ -20,6 +20,7 @@
 
 #include "ac_controller.h"
 #include "config.h"
+#include "room_adjust.h"
 #include "sensor_link.h"
 #include "web_ui.h"
 
@@ -37,6 +38,7 @@
 
 static IRsend irsend(IR_LED_PIN);
 static AcController ac;
+static RoomAdjust room;
 static WebServer server(HTTP_PORT);
 // mDNS phải được khởi động lại mỗi lần Wi-Fi nối lại (xem loop()), nên cần biết
 // lần lặp trước Wi-Fi đã nối hay chưa, và mDNS đã chạy hay chưa (để gọi MDNS.end()).
@@ -114,14 +116,17 @@ static void replyState() {
       "{\"power\":%s,\"mode\":%u,\"fan\":%u,\"temp\":%u,\"sleep\":%s,\"eco\":%s,"
       "\"turbo\":%s,\"clean\":%s,\"on_timer\":%u,\"off_timer\":%u,"
       "\"kind\":%d,\"clock\":%d,\"on_left\":%lu,\"off_left\":%lu,\"on_due\":%d,\"off_due\":%d,"
-      "\"missed_on\":%d,\"missed_off\":%d,\"sensor\":%d,\"room_t100\":%d,\"room_h100\":%u,\"sensor_age\":%lu,\"bat_mv\":%u,\"bat_usb\":%s,\"bat_crit\":%s}",
+      "\"missed_on\":%d,\"missed_off\":%d,\"sensor\":%d,\"room_t100\":%d,\"room_h100\":%u,\"sensor_age\":%lu,\"bat_mv\":%u,\"bat_usb\":%s,\"bat_crit\":%s,"
+      "\"light\":%s,\"auto\":%s,\"auto_target\":%u,\"auto_st\":%d,\"auto_wait\":%lu}",
       s.power ? "true" : "false", s.mode, s.fan, s.temp, s.sleep ? "true" : "false",
       s.eco ? "true" : "false", s.turbo ? "true" : "false", s.clean ? "true" : "false",
       s.on_timer, s.off_timer, t.kind, t.clock, static_cast<unsigned long>(t.on_left),
       static_cast<unsigned long>(t.off_left), t.on_due, t.off_due, t.missed_on, t.missed_off,
       static_cast<int>(sn.status), sn.temp_x100, sn.hum_x100,
       static_cast<unsigned long>(sn.age_ms / 1000), sn.battery_mv, sn.usb ? "true" : "false",
-      sn.critical ? "true" : "false");
+      sn.critical ? "true" : "false", s.light ? "true" : "false", room.enabled() ? "true" : "false",
+      room.targetX10(), static_cast<int>(room.last().status),
+      static_cast<unsigned long>(room.last().wait_s));
   if (n < 0 || n >= static_cast<int>(sizeof(buf))) {
     server.send(500, "text/plain; charset=utf-8", "State JSON vượt bộ đệm.");
     return;
@@ -135,6 +140,18 @@ static void replyResult(const char* err) {
     replyError(err);
   } else {
     replyState();
+  }
+}
+
+// Mỗi vòng loop(): cho RoomAdjust quyết định, nếu cần chỉnh thì AcController thực hiện.
+static void roomAdjustStep() {
+  const RoomAdjustDecision d = room.update(sensorSnapshot(), ac.state(), millis());
+  if (!d.set_temp) return;
+  const char* err = ac.autoSetTemp(d.new_temp);
+  if (err) {
+    Serial.printf("[Auto] LỖI không đặt được %u°C: %s\n", d.new_temp, err);
+  } else {
+    Serial.printf("[Auto] Đặt nhiệt độ máy %u°C theo nhiệt độ phòng.\n", d.new_temp);
   }
 }
 
@@ -200,10 +217,21 @@ static void handleClean() {
   replyResult(ac.setClean(on));
 }
 
+// "Tự điều chỉnh theo nhiệt độ phòng": on = công tắc, target = mục tiêu x10 (265 = 26,5°C).
+static void handleAuto() {
+  bool on;
+  int target;
+  if (!argBool("on", on)) return replyBadArg("on");
+  if (!argInt("target", target)) return replyBadArg("target");
+  const char* err = room.configure(on, target, ac.state(), millis());
+  if (!err) roomAdjustStep();  // để state trả về có trạng thái mới ngay
+  replyResult(err);
+}
+
 // Đồng bộ nhập tay: chỉ cập nhật trí nhớ của ESP32, KHÔNG phát IR. clear_timer = 1: máy không
-// còn hẹn giờ "Sau X giờ".
+// còn hẹn giờ "Sau X giờ". light = 1: đèn hiển thị đang sáng (ước tính của ESP32).
 static void handleSync() {
-  bool power, sleep, eco, turbo, clear_timer;
+  bool power, sleep, eco, turbo, light, clear_timer;
   int mode, fan, temp;
   if (!argBool("power", power)) return replyBadArg("power");
   if (!argInt("mode", mode)) return replyBadArg("mode");
@@ -212,8 +240,9 @@ static void handleSync() {
   if (!argBool("sleep", sleep)) return replyBadArg("sleep");
   if (!argBool("eco", eco)) return replyBadArg("eco");
   if (!argBool("turbo", turbo)) return replyBadArg("turbo");
+  if (!argBool("light", light)) return replyBadArg("light");
   if (!argBool("clear_timer", clear_timer)) return replyBadArg("clear_timer");
-  replyResult(ac.syncState(power, mode, fan, temp, sleep, eco, turbo, clear_timer));
+  replyResult(ac.syncState(power, mode, fan, temp, sleep, eco, turbo, light, clear_timer));
 }
 
 static void handleSwing() { replyResult(ac.swing()); }
@@ -375,6 +404,7 @@ void setup() {
   Serial.begin(115200);
   irsend.begin();
   ac.begin(irsend, nowEpoch);
+  room.begin();
 
   connectWiFiOrRestart();
   startEspNow();
@@ -396,6 +426,7 @@ void setup() {
   server.on("/api/turbo", HTTP_GET, handleTurbo);
   server.on("/api/clean", HTTP_GET, handleClean);
   server.on("/api/sync", HTTP_GET, handleSync);
+  server.on("/api/auto", HTTP_GET, handleAuto);
   server.on("/api/swing", HTTP_GET, handleSwing);
   server.on("/api/light", HTTP_GET, handleLight);
   server.begin();
@@ -405,6 +436,7 @@ void setup() {
 void loop() {
   server.handleClient();
   ac.update();
+  roomAdjustStep();
   reportNtp();
   reportSensor();
 

@@ -155,6 +155,23 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
   </div>
 
   <div class="card">
+    <h2>Tự điều chỉnh theo nhiệt độ phòng</h2>
+    <p class="caption">Tự hạ hoặc nâng nhiệt độ cài đặt của máy (mỗi lần 1°C, cách nhau ít nhất 10 phút, chỉ trong khoảng 22–28°C) để nhiệt độ phòng đo bằng cảm biến tiến tới mục tiêu; phòng nằm trong ±0,7°C quanh mục tiêu thì giữ nguyên. <b>Không tự bật/tắt máy.</b> Chỉ chạy khi máy đang bật ở chế độ Cool, không bật Sleep/Eco/Turbo/Clean và cảm biến đang có số đo; ngoài ra tạm đứng yên. Lệnh bạn bấm tay không tắt tự động nhưng làm đồng hồ chờ 10 phút tính lại. Nếu đèn hiển thị đang sáng, lần chỉnh đầu có thể bíp một lần (ESP32 gửi lệnh tắt đèn trước), các lần sau không bíp. ESP32 khởi động lại thì tự động tắt (mục tiêu vẫn nhớ).</p>
+    <p class="caption"><b>Trước khi bật, hãy đồng bộ trạng thái máy (kể cả đèn hiển thị) ở thẻ cuối trang:</b> lệnh tự gửi luôn mang chế độ/quạt/nhiệt theo trí nhớ của ESP32, nếu lệch máy thật thì máy bị kéo về trạng thái ESP32 nhớ.</p>
+    <div class="row">
+      <button id="btnAutoOn" onclick="setAuto(true)">Bật</button>
+      <button id="btnAutoOff" onclick="setAuto(false)">Tắt</button>
+    </div>
+    <label class="lbl">Mục tiêu nhiệt độ phòng (20–30°C, bước 0,5°C)</label>
+    <div class="sync-temp" id="autoTarget">-- °C</div>
+    <div class="row">
+      <button onclick="changeAutoTarget(-5)">− 0,5°C</button>
+      <button onclick="changeAutoTarget(5)">+ 0,5°C</button>
+    </div>
+    <div class="timer-status"><div id="autoStatus" class="dim"></div></div>
+  </div>
+
+  <div class="card">
     <h2>Hẹn giờ Bật / Tắt</h2>
     <p class="caption">Chọn một trong hai cách hẹn; đặt cách này thì cách kia bị hủy. Mỗi cách đặt được cả hẹn Bật lẫn hẹn Tắt. Chỉ khi bấm "Đặt hẹn giờ" lệnh mới được gửi. Đổi nhiệt độ/chế độ/quạt khi đang hẹn giờ vẫn giữ hẹn giờ.</p>
     <div class="row">
@@ -191,7 +208,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
 
   <details class="card" id="syncCard">
     <summary>Đồng bộ trạng thái (không gửi IR)</summary>
-    <p class="caption" style="margin-top:10px">Dùng khi bạn đã đổi máy bằng remote gốc nên trang này hiển thị lệch. Nhập đúng trạng thái của MÁY THẬT rồi bấm "Đồng bộ". ESP32 chỉ cập nhật trí nhớ của nó, <b>không gửi IR</b> tới máy; ESP32 không kiểm chứng được nên nhập sai thì ESP32 sẽ sai theo. Không đồng bộ Swing, Light, Clean. Hẹn giờ "Lúc hh:mm" của ESP32 được giữ nguyên.</p>
+    <p class="caption" style="margin-top:10px">Dùng khi bạn đã đổi máy bằng remote gốc nên trang này hiển thị lệch. Nhập đúng trạng thái của MÁY THẬT rồi bấm "Đồng bộ". ESP32 chỉ cập nhật trí nhớ của nó, <b>không gửi IR</b> tới máy; ESP32 không kiểm chứng được nên nhập sai thì ESP32 sẽ sai theo. Không đồng bộ Swing và Clean. Hẹn giờ "Lúc hh:mm" của ESP32 được giữ nguyên.</p>
 
     <label class="lbl">Nguồn</label>
     <div class="row">
@@ -217,6 +234,9 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
     <div class="atrow"><label><input type="checkbox" id="syncEco" onchange="setSyncFlag('eco', this.checked)"> Eco</label></div>
     <div class="atrow"><label><input type="checkbox" id="syncTurbo" onchange="setSyncFlag('turbo', this.checked)"> Turbo</label></div>
 
+    <label class="lbl">Đèn hiển thị trên dàn lạnh (ESP32 chỉ ước tính; máy tắt thì coi như sáng)</label>
+    <div class="atrow"><label><input type="checkbox" id="syncLight" onchange="draft.light = this.checked"> Đèn đang sáng</label></div>
+
     <label class="lbl">Hẹn giờ của máy</label>
     <div class="atrow"><label><input type="checkbox" id="syncClearTimer"> Máy không còn hẹn giờ "Sau X giờ" (xóa khỏi ESP32)</label></div>
 
@@ -232,6 +252,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
                turbo:false, clean:false, on_timer:0, off_timer:0,
                kind:0, clock:-1, on_left:0, off_left:0, on_due:-1, off_due:-1,
                missed_on:-1, missed_off:-1,
+               light:true, auto:false, auto_target:260, auto_st:0, auto_wait:0,
                sensor:0, room_t100:0, room_h100:0, sensor_age:0, bat_mv:0, bat_usb:false, bat_crit:false};
   var timerMode = 'delay';
 
@@ -327,6 +348,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
     });
 
     renderTimerStatus();
+    renderAuto();
   }
 
   // ---- Hẹn giờ ---------------------------------------------------------------
@@ -414,15 +436,53 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
     if (state.missed_off >= 0) addLine(box, 'Cảnh báo: hẹn Tắt ' + hhmm(state.missed_off) + why, 'warn');
   }
 
+  // ---- Tự điều chỉnh theo nhiệt độ phòng ---------------------------------------------
+
+  var AUTO_TEXT = [
+    'Đang tắt.',
+    'Máy đang tắt: tạm đứng yên (tự động không bật máy).',
+    'Chỉ chạy ở chế độ Cool: tạm đứng yên.',
+    'Sleep, Eco, Turbo hoặc Clean đang bật: tạm đứng yên.',
+    'Chưa có số đo cảm biến (hoặc mất tín hiệu): tạm đứng yên.',
+    'Nhiệt độ cài đặt ngoài 22-28°C: chỉnh nhiệt độ về 22-28°C rồi bật lại.',
+    null,
+    'Nhiệt độ phòng trong vùng mục tiêu: giữ nguyên.',
+    'Đã chạm giới hạn 22/28°C: không chỉnh thêm.'
+  ];
+
+  function autoTargetText(x10) { return (x10 / 10).toFixed(1).replace('.', ',') + ' °C'; }
+
+  function renderAuto() {
+    document.getElementById('btnAutoOn').className = state.auto ? 'active' : '';
+    document.getElementById('btnAutoOff').className = !state.auto ? 'active' : '';
+    document.getElementById('autoTarget').innerText = autoTargetText(state.auto_target);
+    var text = state.auto_st === 6 ? 'Chờ ' + leftText(state.auto_wait) + ' tới lần chỉnh kế tiếp.'
+                                   : (AUTO_TEXT[state.auto_st] || '');
+    document.getElementById('autoStatus').innerText = text;
+  }
+
+  function setAuto(on) {
+    if (on === state.auto) return;
+    if (on && !confirm('Bật Tự điều chỉnh?\n\nĐã đồng bộ trạng thái máy chưa (kể cả đèn hiển thị)? ' +
+                       'Lệch máy thật thì lệnh tự gửi sẽ kéo máy về trạng thái ESP32 đang nhớ.')) return;
+    call('/api/auto', {on: on ? 1 : 0, target: state.auto_target});
+  }
+
+  function changeAutoTarget(delta) {
+    var t = state.auto_target + delta;
+    if (t < 200 || t > 300) return;
+    call('/api/auto', {on: state.auto ? 1 : 0, target: t});
+  }
+
   // ---- Đồng bộ trạng thái (nhập tay, không gửi IR) -----------------------------
 
   // Bản nháp riêng, vòng tự cập nhật 5 giây không đụng tới. Chỉ nạp lại từ ESP32 lúc tải trang
   // và sau khi một lệnh có sync = true thành công (kể cả bấm Đồng bộ).
-  var draft = {power:false, mode:0, fan:0, temp:25, sleep:false, eco:false, turbo:false};
+  var draft = {power:false, mode:0, fan:0, temp:25, sleep:false, eco:false, turbo:false, light:true};
 
   function loadSyncDraft() {
     draft = {power:state.power, mode:state.mode, fan:state.fan, temp:state.temp,
-             sleep:state.sleep, eco:state.eco, turbo:state.turbo};
+             sleep:state.sleep, eco:state.eco, turbo:state.turbo, light:state.light};
     document.getElementById('syncClearTimer').checked = false;
     renderSync();
   }
@@ -471,6 +531,8 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
     document.getElementById('syncSleep').checked = draft.sleep;
     document.getElementById('syncEco').checked = draft.eco;
     document.getElementById('syncTurbo').checked = draft.turbo;
+    document.getElementById('syncLight').checked = draft.power ? draft.light : true;
+    document.getElementById('syncLight').disabled = !draft.power;
     document.getElementById('syncSleep').disabled = !draft.power || (draft.mode !== 0 && draft.mode !== 1);
     document.getElementById('syncEco').disabled = !draft.power || draft.mode !== 1;
     document.getElementById('syncTurbo').disabled = !draft.power || draft.mode !== 1;
@@ -496,6 +558,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
     call('/api/sync', {
       power: draft.power ? 1 : 0, mode: draft.mode, fan: draftFan(), temp: draft.temp,
       sleep: draft.sleep ? 1 : 0, eco: draft.eco ? 1 : 0, turbo: draft.turbo ? 1 : 0,
+      light: (!draft.power || draft.light) ? 1 : 0,
       clear_timer: document.getElementById('syncClearTimer').checked ? 1 : 0
     }, true, 'Đã đồng bộ vào ESP32 (không gửi IR).');
   }
@@ -554,6 +617,7 @@ const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
         var timerChanged = timerSig(s) !== timerSig(state);
         state = s;
         if (controlChanged) render(); else renderTimerStatus();
+        renderAuto();
         renderSensor();
         if (timerChanged) syncTimerInputs();
       })

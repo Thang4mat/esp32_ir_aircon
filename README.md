@@ -88,6 +88,7 @@ esp32_ir_aircon/
 │   ├── run.sh                       # biên dịch và chạy test
 │   ├── test_controller.cpp          # đối chiếu khung IR với tín hiệu thu + kịch bản trạng thái + hẹn giờ + NVS
 │   ├── test_sensor_link.cpp         # gói ESP-NOW cảm biến + logic nhận (none/ok/stale, lọc MAC)
+│   ├── test_room_adjust.cpp         # Tự điều chỉnh theo nhiệt độ phòng + autoSetTemp (Light một lần)
 │   └── stub/                        # giả lập Arduino.h, IRsend.h, Preferences.h (kho NVS dùng chung)
 └── controller/                      # ESP32 DevKit V1 — firmware chính
     ├── platformio.ini
@@ -97,6 +98,7 @@ esp32_ir_aircon/
         ├── coolix_frames.h          # mã hoá khung IR (thuần tính toán)
         ├── sensor_packet.h          # gói ESP-NOW 8 byte từ node cảm biến (bản gốc; repo sht40 giữ bản copy giống hệt)
         ├── sensor_link.h            # nhận số đo phòng: lọc MAC/version/dải giá trị, trạng thái none/ok/stale (thuần logic)
+        ├── room_adjust.h            # Tự điều chỉnh theo nhiệt độ phòng: chỉ quyết định, không gửi IR (thuần logic)
         ├── web_ui.h                 # trang Web UI (PROGMEM)
         ├── config.h                 # chân GPIO, hằng số, NTP/múi giờ
         └── secrets.h.example        # mẫu Wi-Fi, copy thành secrets.h rồi điền thật
@@ -106,7 +108,7 @@ esp32_ir_aircon/
 
 Power, Mode (Auto/Cool/Dry/Fan), Fan (Auto/Thấp/Vừa/Cao), Nhiệt độ 17–30°C,
 Sleep (Bật/Tắt), Eco (Bật/Tắt), Turbo (Bật/Tắt), Clean (Bật/Tắt), Light (nút đảo),
-Swing (nút đảo), và **hẹn giờ Bật/Tắt theo hai cách** (đặt được cả hẹn Bật lẫn hẹn Tắt trong cùng một cách):
+Swing (nút đảo), **Tự điều chỉnh nhiệt độ theo nhiệt độ phòng** (cảm biến SHT40), và **hẹn giờ Bật/Tắt theo hai cách** (đặt được cả hẹn Bật lẫn hẹn Tắt trong cùng một cách):
 **Sau X giờ** (30 phút/bước tới 10 giờ, 1 giờ/bước tới 24 giờ) và **Lúc hh:mm** (chính xác tới phút).
 Không có Heat (máy lạnh một chiều). Ngoài ra có **Đồng bộ trạng thái** nhập tay (không phát IR) để sửa trí nhớ
 của ESP32 khi lệch máy thật.
@@ -155,10 +157,10 @@ nhớ Cool thì bấm "+1°C" sẽ đưa máy về Cool).
 Thẻ **"Đồng bộ trạng thái (không gửi IR)"** ở cuối trang (thu gọn mặc định) cho bạn khai trạng thái THẬT của máy.
 ESP32 ghi đè trí nhớ (và lưu NVS) nhưng **không phát khung IR nào**.
 
-- **Khai được:** Nguồn, Chế độ, Quạt, Nhiệt độ, Sleep/Eco/Turbo (chọn một trong ba), và ô "Máy không còn hẹn giờ
-  'Sau X giờ'" để xóa hẹn giờ do máy đếm khỏi trí nhớ ESP32. Các ô điền sẵn theo trạng thái ESP32; mỗi lần bấm
+- **Khai được:** Nguồn, Chế độ, Quạt, Nhiệt độ, Sleep/Eco/Turbo (chọn một trong ba), ô "Đèn đang sáng" (đèn hiển thị;
+  máy tắt thì coi như sáng), và ô "Máy không còn hẹn giờ 'Sau X giờ'" để xóa hẹn giờ do máy đếm khỏi trí nhớ ESP32. Các ô điền sẵn theo trạng thái ESP32; mỗi lần bấm
   "Đồng bộ vào ESP32" thay thế cả bộ, không vá từng phần.
-- **Không đụng tới:** hẹn giờ "Lúc hh:mm" (của ESP32, không phải trạng thái máy), Swing và Light (lệnh đảo, ESP32
+- **Không đụng tới:** hẹn giờ "Lúc hh:mm" (của ESP32, không phải trạng thái máy) và Swing (lệnh đảo, ESP32
   không theo dõi). Không có ô Clean: nếu ESP32 đang giữ cờ Clean thì chỉ nhận khai **Tắt** (dừng Clean thì máy tắt
   hẳn, cờ Clean bị xóa); khai Bật bị từ chối.
 - **Kiểm tra tổ hợp** (HTTP 400 kèm lý do, không đổi gì nếu sai): máy Tắt thì Sleep/Eco/Turbo phải tắt; ba cờ này
@@ -193,8 +195,10 @@ Suy ra từ tín hiệu thu thực tế:
 - Đổi **chế độ** tự tắt Sleep, Eco, Turbo (phải bật lại thủ công), giữ hẹn giờ.
 - Tắt máy xóa Sleep, Eco, Turbo và mọi hẹn giờ; mức quạt giữ nguyên. Bấm Bật (khung thường) cũng hủy hẹn giờ.
 - Swing chỉ gửi lệnh đảo, không lưu trạng thái (ESP32 không đọc được máy).
-- Light (`B5F5A5`): lệnh đảo đèn hiển thị, không lưu trạng thái. Phát được cả khi máy
-  tắt (máy chỉ bíp) và cả trong lúc Clean (máy đổi đèn).
+- Light (`B5F5A5`): lệnh đảo đèn hiển thị. Phát được cả khi máy tắt (máy chỉ bíp) và cả trong lúc
+  Clean (máy đổi đèn). ESP32 chỉ **ước tính** đèn bằng cờ `light` (lưu NVS, mặc định sáng): bấm Light đảo cờ;
+  cờ = sáng **chỉ khi ESP32 thấy máy chuyển tắt → bật** (nút Nguồn, hẹn Bật "Lúc hh:mm" hoặc "Sau X giờ"). Máy đã
+  chạy sẵn mà bấm Bật hoặc hẹn Bật tới giờ thì đèn không sáng lại (người dùng thử 2026-12-03). Cờ này chỉ dùng cho Tự điều chỉnh.
 - Turbo (`B5F5A2`): lệnh đảo, ESP32 giữ cờ và chỉ phát khi cờ đổi. Chỉ ở Cool và khi máy
   đang bật. Bật Turbo tắt Sleep và Eco, không đổi quạt; bật Sleep, Eco hoặc Clean tắt Turbo. Đổi nhiệt độ
   và đặt hẹn giờ giữ Turbo; đổi chế độ hoặc tốc độ quạt, và tắt máy, xóa Turbo.
@@ -221,7 +225,8 @@ Suy ra từ tín hiệu thu thực tế:
 | `/api/clean` | `on` = 0/1 (bật: chỉ khi máy đang chạy; tắt: máy tắt hẳn) |
 | `/api/light` | — (lệnh đảo; phát được cả khi máy tắt và khi Clean) |
 | `/api/swing` | — |
-| `/api/sync` | **đồng bộ nhập tay, KHÔNG phát IR**: `power` 0/1, `mode` 0-3, `fan` 0-3, `temp` 17-30, `sleep`, `eco`, `turbo` 0/1, `clear_timer` 0/1 (1 = máy không còn hẹn giờ Sau X giờ). Tổ hợp không tồn tại trên remote bị từ chối |
+| `/api/auto` | **Tự điều chỉnh**: `on` 0/1 (công tắc), `target` = mục tiêu x10 (200..300, bội số của 5; 265 = 26,5°C). Bật bị từ chối nếu nhiệt độ cài đặt ngoài 22-28°C |
+| `/api/sync` | **đồng bộ nhập tay, KHÔNG phát IR**: `power` 0/1, `mode` 0-3, `fan` 0-3, `temp` 17-30, `sleep`, `eco`, `turbo`, `light` 0/1, `clear_timer` 0/1 (1 = máy không còn hẹn giờ Sau X giờ). Tổ hợp không tồn tại trên remote bị từ chối |
 
 Trong lúc Clean, mọi đường dẫn trên trừ `/api/state`, `/api/clean`, `/api/light`, `/api/power?on=0` và
 `/api/sync` với `power=0` đều trả HTTP 400 (kể cả đặt/hủy hẹn giờ).
@@ -231,6 +236,10 @@ hẹn giờ do ESP32 tính sẵn: `kind` (0 không hẹn, 1 Sau X giờ, 2 Lúc 
 chưa có giờ), `on_left`/`off_left` (giây còn lại), `on_due`/`off_due` (phút trong ngày của giờ đến hạn, -1 = không
 hẹn), `missed_on`/`missed_off` (phút trong ngày của hẹn không được thực hiện, -1 = không có).
 
+Đèn và Tự điều chỉnh: `light` (đèn hiển thị đang sáng, ƯỚC TÍNH), `auto` (công tắc), `auto_target` (mục tiêu x10),
+`auto_st` (0 tắt, 1 máy tắt, 2 không phải Cool, 3 Sleep/Eco/Turbo/Clean, 4 cảm biến không có số đo, 5 cài đặt ngoài 22-28°C,
+6 đang chờ, 7 phòng trong vùng, 8 chạm giới hạn), `auto_wait` (giây còn chờ khi `auto_st` = 6).
+
 Cảm biến phòng (từ node ESP-NOW, xem mục "Cảm biến phòng"): `sensor` (0 chưa nhận gói nào, 1 ok, 2 mất tín hiệu),
 `room_t100` (nhiệt độ x100, °C), `room_h100` (độ ẩm x100, %), `sensor_age` (giây kể từ gói hợp lệ cuối),
 `bat_mv` (điện áp pin của node, mV), `bat_usb` (node đang cắm nguồn: điện áp pin không đáng tin), `bat_crit`
@@ -238,11 +247,35 @@ Cảm biến phòng (từ node ESP-NOW, xem mục "Cảm biến phòng"): `senso
 
 Tham số thiếu, không phải số hoặc ngoài khoảng đều bị từ chối, không tự sửa.
 
+## Tự điều chỉnh theo nhiệt độ phòng
+
+Dùng số đo của cảm biến SHT40 để tự chỉnh **nhiệt độ cài đặt** của máy tiến tới một mục tiêu. **Không tự bật/tắt máy**
+(cảm biến trong máy nằm sát gió lạnh nên lệch so với phòng thật). Thẻ riêng trên Web UI; tên "Tự điều chỉnh" (không dùng
+"Auto" để khỏi nhầm với chế độ Auto của máy).
+
+- **Luật** (`room_adjust.h`, số nguyên, nhiệt x100): phòng > mục tiêu + 0,7°C thì hạ cài đặt 1°C; phòng < mục tiêu - 0,7°C
+  thì nâng 1°C; trong vùng ±0,7°C thì giữ. Cài đặt chỉ trong 22-28°C: chạm biên thì dừng ("đã chạm giới hạn").
+  Chỉnh qua `setClimate` nên giữ quy luật đã kiểm chứng và hẹn giờ đang có. Các hằng số (`ROOM_*` trong `config.h`) chỉnh được.
+- **Mục tiêu**: mặc định 26,0°C, bước 0,5°C, dải 20-30°C, lưu NVS. **Công tắc luôn TẮT sau khi ESP32 khởi động lại.**
+- **Chỉ chạy khi**: máy bật, chế độ Cool, Sleep/Eco/Turbo/Clean đều tắt, cảm biến đang có số đo. Ngoài ra đứng yên và Web UI
+  ghi lý do (Sleep/Turbo tự đổi nhiệt trong máy nên sẽ "đánh nhau" với tự động).
+- **Chờ 10 phút** giữa hai lần chỉnh. Mọi thay đổi trạng thái máy (lệnh tay, hẹn giờ làm máy bật/tắt, lần tự chỉnh trước) và
+  việc bật công tắc đều đặt lại đồng hồ chờ. Lệnh tay **không** tắt tự động.
+- **Nhiệt độ cài đặt ngoài 22-28°C**: bật công tắc bị từ chối ("chỉnh nhiệt độ về 22-28°C rồi bật lại"); đang bật mà lệnh tay
+  đưa ra ngoài khoảng thì đứng yên và Web UI báo cùng lý do.
+- **Đồng bộ trước khi bật**: lệnh tự gửi luôn mang chế độ/quạt/nhiệt theo trí nhớ của ESP32; lệch máy thật thì máy bị kéo về
+  trạng thái ESP32 nhớ. Thẻ có dòng nhắc cố định và hộp xác nhận mỗi lần bật.
+- **Đèn hiển thị**: khi sắp chỉnh nhiệt thật sự mà `light` = sáng, ESP32 gửi **một** lệnh Light ngay trước (máy bíp một lần,
+  đèn tắt) rồi mới chỉnh, để các lần chỉnh sau không bíp. Không chỉnh thì không gửi Light. Tắt tự động không tự bật lại đèn.
+  `light` là ước tính: nếu sai thì lệnh đảo làm đèn **sáng lên**, nên cần đồng bộ (thẻ Đồng bộ có ô "Đèn đang sáng").
+- **Rủi ro đã biết**: 10 phút có thể ngắn hơn độ trễ nhiệt của phòng với máy inverter nên cài đặt có thể dao động; chỉnh vùng
+  và thời gian chờ trong `config.h` sau khi thử máy thật. Chưa thử trên máy thật (xem "Giả định chưa có tín hiệu thu").
+
 ## Cảm biến phòng (ESP-NOW từ node ESP32-C3 + SHT40)
 
 Cảm biến SHT40 đặt xa luồng gió máy lạnh, chạy riêng trên ESP32-C3 SuperMini (repo `sht40`). Node gửi nhiệt độ,
 độ ẩm và điện áp pin tới DevKit qua **ESP-NOW** (không qua router), khoảng 32 giây một lần. DevKit chỉ **hiển thị**
-số đo trên Web UI (thẻ "Cảm biến phòng" ở đầu trang) và đưa vào `/api/state`; chưa tự điều khiển máy lạnh.
+số đo trên Web UI (thẻ "Cảm biến phòng" ở đầu trang), đưa vào `/api/state` và dùng cho "Tự điều chỉnh theo nhiệt độ phòng".
 
 - **Gói tin** (`sensor_packet.h`): 8 byte gồm `version`, nhiệt độ x100 (int16), độ ẩm x100 (uint16), pin mV (uint16),
   cờ (USB, pin yếu). Bản gốc ở repo này; repo `sht40` giữ bản copy giống hệt (kiểm bằng `diff`, lệnh ghi trong file).
@@ -293,11 +326,14 @@ Bộ test không cần ESP32 hay PlatformIO. Nó gồm:
   luật viết độc lập, từ chối thì state không đổi, `clear_timer`, hẹn "Lúc hh:mm" giữ nguyên, đang Clean, lệnh kế
   tiếp dùng đúng trạng thái đã đồng bộ.
 
+- (`test/test_room_adjust.cpp`) Tự điều chỉnh: ranh giới vùng ±0,70°C, thời gian chờ 10 phút (đúng biên 1 ms), đặt lại đồng hồ khi
+  đổi trạng thái, biên 22/28, từng điều kiện đứng yên, bật bị từ chối khi cài đặt ngoài khoảng, mục tiêu (dải, bước, NVS, công tắc
+  tắt sau khởi động lại), `autoSetTemp()` gửi Light đúng một lần, giữ hẹn giờ; cùng cờ `light` ở `test_controller.cpp`.
 - (`test/test_sensor_link.cpp`) gói ESP-NOW cảm biến: bố cục byte tính tay độc lập, làm tròn, từ chối số đo ngoài dải
   SHT40, từng lý do từ chối khi giải mã, lọc MAC (sai bất kỳ byte nào), gói xấu không ghi đè số đo tốt, biên `stale`
   (đúng 180000 ms vẫn ok, quá 1 ms là stale), hồi phục khi có gói mới, `millis()` tràn.
 
-Kết quả mong đợi: `753/753 dat` rồi `112/112 dat (sensor_link)` (chạy trong container khi phát triển; người dùng chạy xác nhận ở máy mình). Nếu file
+Kết quả mong đợi: `776/776 dat`, `112/112 dat (sensor_link)` rồi `128/128 dat (room_adjust)` (chạy trong container khi phát triển; người dùng chạy xác nhận ở máy mình). Nếu file
 `run.sh` mất quyền thực thi (sau khi giải nén zip), chạy `sh test/run.sh`. Chạy lại sau mỗi lần sửa `coolix_frames.h`
 hoặc `ac_controller.h`. Bộ test chỉ kiểm tra logic mã hoá, chọn khung, hẹn giờ và xử lý gói cảm biến, KHÔNG kiểm tra thời
 gian xung, mạch phát, Wi-Fi, NTP, ESP-NOW thật hay Web UI.
@@ -353,6 +389,10 @@ Mỗi mục đều có ca test hoặc ghi chú trong code; nếu thấy máy ph�
   ESP32 nghĩ máy đang ở đúng trạng thái đó. Với Bật khi ESP32 nghĩ máy đang chạy và đang bật Eco/Turbo, chưa biết máy
   có giữ các cờ đó không.
 
+- **Tự điều chỉnh** (thiết kế do người dùng chốt 2026-12-03, chưa thử trên máy thật): cờ `light` là ước tính từ các phép thử đèn của
+  người dùng; chưa biết máy phản ứng thế nào khi lệnh Light và khung nhiệt độ được gửi liền nhau (không có khoảng nghỉ riêng);
+  hẹn "Sau X giờ" Bật và hẹn "Lúc hh:mm" Bật được coi như nhau về đèn (người dùng báo chung, chưa ghi rõ đủ cả hai loại).
+
 - **Đồng bộ nhập tay** (chỉ suy ra từ các quy luật đã có, chưa có phép thử riêng): Sleep luôn đi với quạt Auto (vì
   bật Sleep đặt quạt Auto và đổi quạt thì Sleep tự tắt); khai Tắt khi ESP32 đang giữ cờ Clean thì cờ Clean bị xóa.
 
@@ -365,8 +405,8 @@ Nếu máy phản ứng khác remote, thu tín hiệu mới bằng `capture/` r�
 
 - ESP32 không đọc được trạng thái thật của máy. Nếu dùng xen kẽ remote gốc, trạng
   thái trên Web UI (nhất là nguồn, Sleep, Eco, hẹn giờ) có thể lệch máy thật. Khi đó dùng thẻ
-  "Đồng bộ trạng thái" để khai lại trạng thái thật (xem mục Đồng bộ trạng thái); Swing và Light
-  không đồng bộ được vì ESP32 không theo dõi hai trạng thái này.
+  "Đồng bộ trạng thái" để khai lại trạng thái thật (xem mục Đồng bộ trạng thái); Swing
+  không đồng bộ được vì ESP32 không theo dõi trạng thái này (đèn hiển thị có ô riêng nhưng chỉ là ước tính).
 - Nếu ESP32 nghĩ máy đang tắt nhưng máy đang bật (hoặc ngược lại), lệnh tiếp theo
   có thể cho kết quả ngược ý muốn.
 - Cờ Clean không lưu NVS. Nếu ESP32 mất điện hoặc khởi động lại giữa lúc Clean, cờ Clean

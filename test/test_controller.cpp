@@ -911,16 +911,16 @@ int main() {
   //     xác nhận 2026-11-21); quy luật hợp lệ của tổ hợp lấy từ các ca đã có bằng chứng ở trên [suy ra].
   // 20a. Ghi đúng, không phát IR, lưu NVS (nạp lại không bị valid() đưa về mặc định)
   { Rig r;  // mặc định: tắt, Auto, quạt Auto, 25°C
-    CHECK(r.ac.syncState(true, 1, 2, 24, false, true, false, false) == nullptr, "sync: Cool quạt Vừa 24 Eco hợp lệ");
+    CHECK(r.ac.syncState(true, 1, 2, 24, false, true, false, true, false) == nullptr, "sync: Cool quạt Vừa 24 Eco hợp lệ");
     const AcState& s = r.ac.state();
     CHECK(s.power && s.mode == 1 && s.fan == 2 && s.temp == 24 && !s.sleep && s.eco && !s.turbo, "sync: state được ghi đúng");
     CHECK(r.ir.log.empty(), "sync: KHÔNG phát khung IR nào");
     Boot b(kT0);
     CHECK(b.ac.state().power && b.ac.state().mode == 1 && b.ac.state().fan == 2 && b.ac.state().temp == 24 &&
           b.ac.state().eco && b.ir.log.empty(), "sync: lưu NVS, khởi động lại vẫn còn (Eco)");
-    Rig t; t.ac.syncState(true, 1, 0, 26, false, false, true, false);
+    Rig t; t.ac.syncState(true, 1, 0, 26, false, false, true, true, false);
     Boot bt(kT0); CHECK(bt.ac.state().turbo && bt.ac.state().power, "sync: Turbo qua khởi động lại");
-    Rig sl; sl.ac.syncState(true, 0, 0, 25, true, false, false, false);
+    Rig sl; sl.ac.syncState(true, 0, 0, 25, true, false, false, true, false);
     Boot bs(kT0); CHECK(bs.ac.state().sleep && bs.ac.state().mode == 0, "sync: Sleep qua khởi động lại"); }
 
   // 20b. Mọi tổ hợp nguồn x chế độ x quạt x (Sleep,Eco,Turbo) khớp bảng quy luật viết độc lập.
@@ -938,7 +938,7 @@ int main() {
       if ((ec || tb) && m != 1) ok = false;
       if ((m == 0 || m == 2) && f != 0) ok = false;
       const AcState b4 = r.ac.state();
-      const char* e = r.ac.syncState(p, m, f, 22, sl, ec, tb, false);
+      const char* e = r.ac.syncState(p, m, f, 22, sl, ec, tb, true, false);
       const AcState& a = r.ac.state();
       CHECK((e == nullptr) == ok, "sync: tổ hợp hợp lệ/không hợp lệ đúng bảng quy luật");
       if (!r.ir.log.empty()) bad++;
@@ -950,11 +950,11 @@ int main() {
 
   // 20c. Quạt lưu khác Auto: Auto/Dry giữ mức lưu, Sleep đặt quạt về Auto (suy ra từ aircon13, aircon15/17/18/25)
   { Rig r; r.ac.setClimate(1, 3, 26);  // máy tắt: chỉ lưu, quạt lưu = Cao
-    CHECK(r.ac.syncState(true, 0, 0, 26, false, false, false, false) != nullptr, "sync: Auto với quạt Auto khi quạt lưu Cao bị từ chối");
-    CHECK(r.ac.syncState(true, 0, 3, 26, false, false, false, false) == nullptr && r.ac.state().fan == 3, "sync: Auto giữ quạt lưu Cao");
-    CHECK(r.ac.syncState(true, 2, 3, 27, false, false, false, false) == nullptr && r.ac.state().fan == 3 && r.ac.state().mode == 2, "sync: Dry giữ quạt lưu Cao");
-    CHECK(r.ac.syncState(true, 0, 3, 26, true, false, false, false) != nullptr, "sync: Sleep với quạt Cao bị từ chối");
-    CHECK(r.ac.syncState(true, 0, 0, 26, true, false, false, false) == nullptr && r.ac.state().fan == 0 && r.ac.state().sleep,
+    CHECK(r.ac.syncState(true, 0, 0, 26, false, false, false, true, false) != nullptr, "sync: Auto với quạt Auto khi quạt lưu Cao bị từ chối");
+    CHECK(r.ac.syncState(true, 0, 3, 26, false, false, false, true, false) == nullptr && r.ac.state().fan == 3, "sync: Auto giữ quạt lưu Cao");
+    CHECK(r.ac.syncState(true, 2, 3, 27, false, false, false, true, false) == nullptr && r.ac.state().fan == 3 && r.ac.state().mode == 2, "sync: Dry giữ quạt lưu Cao");
+    CHECK(r.ac.syncState(true, 0, 3, 26, true, false, false, true, false) != nullptr, "sync: Sleep với quạt Cao bị từ chối");
+    CHECK(r.ac.syncState(true, 0, 0, 26, true, false, false, true, false) == nullptr && r.ac.state().fan == 0 && r.ac.state().sleep,
           "sync: Auto + Sleep với quạt lưu Cao: quạt về Auto (Sleep đặt quạt Auto)");
     CHECK(r.ir.log.empty(), "sync: các ca quạt không phát IR"); }
 
@@ -962,48 +962,105 @@ int main() {
   { Rig r; coolOn(r);
     const int badv[6][3] = {{4, 0, 26}, {-1, 0, 26}, {1, 4, 26}, {1, -1, 26}, {1, 0, 16}, {1, 0, 31}};
     for (int i = 0; i < 6; i++)
-      CHECK(r.ac.syncState(true, badv[i][0], badv[i][1], badv[i][2], false, false, false, false) != nullptr, "sync: giá trị ngoài dải bị từ chối");
+      CHECK(r.ac.syncState(true, badv[i][0], badv[i][1], badv[i][2], false, false, false, true, false) != nullptr, "sync: giá trị ngoài dải bị từ chối");
     CHECK(r.ir.log.empty() && r.ac.state().power && r.ac.state().mode == 1 && r.ac.state().fan == 0 && r.ac.state().temp == 26,
           "sync: ngoài dải không đổi state, không phát IR"); }
 
   // 20e. Tắt máy bằng sync xóa cờ đã khai (không phát IR); khai cờ khi tắt bị từ chối
   { Rig r; coolOn(r); r.ac.setEco(true); r.clear();
-    CHECK(r.ac.syncState(false, 1, 0, 26, false, true, false, false) != nullptr && r.ac.state().eco && r.ac.state().power, "sync: Tắt mà còn Eco bị từ chối");
-    CHECK(r.ac.syncState(false, 1, 0, 26, false, false, false, false) == nullptr && !r.ac.state().power && !r.ac.state().eco && r.ir.log.empty(),
+    CHECK(r.ac.syncState(false, 1, 0, 26, false, true, false, true, false) != nullptr && r.ac.state().eco && r.ac.state().power, "sync: Tắt mà còn Eco bị từ chối");
+    CHECK(r.ac.syncState(false, 1, 0, 26, false, false, false, true, false) == nullptr && !r.ac.state().power && !r.ac.state().eco && r.ir.log.empty(),
           "sync: khai Tắt không cờ -> nguồn tắt, Eco xóa, không phát IR"); }
 
   // 20f. Hẹn giờ "Sau X giờ": clear_timer chọn giữ hay xóa; hẹn "Lúc hh:mm" của ESP32 luôn giữ
   { Rig r; coolOn(r); r.ac.setTimers(60, 120); r.clear();
     const uint32_t t0 = r.ac.state().t_start;
-    CHECK(r.ac.syncState(true, 1, 0, 26, false, false, false, false) == nullptr && r.ac.state().on_timer == 60 &&
+    CHECK(r.ac.syncState(true, 1, 0, 26, false, false, false, true, false) == nullptr && r.ac.state().on_timer == 60 &&
           r.ac.state().off_timer == 120 && r.ac.state().t_start == t0 && t0 != 0 && r.ir.log.empty(), "sync: clear_timer=0 giữ hẹn Sau X giờ và mốc t_start");
     r.clear(); r.ac.setClimate(1, 0, 27);
     CHECK(r.ir.log.size() == 1 && r.ir.log[0].frame != w24(0xB2BF90), "sync: còn hẹn giờ thì đổi nhiệt vẫn gửi khung hẹn giờ");
-    CHECK(r.ac.syncState(true, 1, 0, 26, false, false, false, true) == nullptr && r.ac.state().on_timer == 0 &&
+    CHECK(r.ac.syncState(true, 1, 0, 26, false, false, false, true, true) == nullptr && r.ac.state().on_timer == 0 &&
           r.ac.state().off_timer == 0 && r.ac.state().t_start == 0, "sync: clear_timer=1 xóa hẹn Sau X giờ và t_start");
     r.clear(); r.ac.setClimate(1, 0, 27);
     CHECK(seq(r.ir, {{w24(0xB2BF90), 48, 1}}), "sync: sau clear_timer đổi nhiệt gửi khung thường (không còn khung hẹn giờ)");
     Boot b(kT0); CHECK(b.ac.state().power && b.ac.state().t_start == 0 && b.ac.state().off_timer == 0, "sync: xóa hẹn giờ qua khởi động lại (NVS hợp lệ)"); }
   { Rig r; coolOn(r); r.ac.setSchedule(630, -1);  // Bật lúc 10:30 (giờ giả mặc định 10:00)
-    CHECK(r.ac.syncState(false, 1, 0, 26, false, false, false, true) == nullptr && r.ac.state().on_at == L(0, 10, 30), "sync: không đụng hẹn Lúc hh:mm (kể cả clear_timer=1)");
+    CHECK(r.ac.syncState(false, 1, 0, 26, false, false, false, true, true) == nullptr && r.ac.state().on_at == L(0, 10, 30), "sync: không đụng hẹn Lúc hh:mm (kể cả clear_timer=1)");
     r.clear(); at(r, L(0, 10, 30));
     CHECK(seq(r.ir, {{w24(0xB2BFD0), 48, 1}}) && r.ac.state().power, "sync: hẹn Lúc hh:mm vẫn chạy và gửi khung Bật theo trạng thái đã đồng bộ"); }
 
   // 20g. Đang Clean: chỉ nhận Tắt (xóa cờ Clean), Bật bị từ chối
   { Rig r; coolOn(r); r.ac.setClean(true); r.clear();
-    CHECK(r.ac.syncState(true, 1, 0, 26, false, false, false, false) != nullptr && r.ac.state().clean && r.ir.log.empty(), "sync: đang Clean thì khai Bật bị từ chối, cờ Clean giữ");
-    CHECK(r.ac.syncState(false, 1, 0, 26, false, false, false, false) == nullptr && !r.ac.state().clean && !r.ac.state().power && r.ir.log.empty(),
+    CHECK(r.ac.syncState(true, 1, 0, 26, false, false, false, true, false) != nullptr && r.ac.state().clean && r.ir.log.empty(), "sync: đang Clean thì khai Bật bị từ chối, cờ Clean giữ");
+    CHECK(r.ac.syncState(false, 1, 0, 26, false, false, false, true, false) == nullptr && !r.ac.state().clean && !r.ac.state().power && r.ir.log.empty(),
           "sync: đang Clean khai Tắt -> xóa cờ Clean, không phát IR");
     CHECK(r.ac.setClimate(1, 0, 27) == nullptr, "sync: hết Clean thì nhận lệnh thường"); }
 
   // 20h. Lệnh kế tiếp dùng đúng trạng thái đã đồng bộ (đây là lý do có chức năng này)
   { Rig r; coolOn(r);  // ESP32 nghĩ Cool 26; máy thật đang Dry 27
-    r.ac.syncState(true, 2, 0, 27, false, false, false, false);
+    r.ac.syncState(true, 2, 0, 27, false, false, false, true, false);
     CHECK(r.ir.log.empty(), "sync: không phát IR");
     CHECK(r.ac.setClimate(2, 0, 28) == nullptr && seq(r.ir, {{w24(0xB21F84), 48, 1}}), "sync: +1°C sau đồng bộ giữ Dry (B21F84), không ép về Cool");
     Rig o; coolOn(o); o.ac.setPower(false); o.clear();  // máy thật đã tắt, ESP32 nhớ quạt Thấp
-    o.ac.syncState(false, 1, 1, 26, false, false, false, false);
+    o.ac.syncState(false, 1, 1, 26, false, false, false, true, false);
     CHECK(o.ir.log.empty() && o.ac.setPower(true) == nullptr && seq(o.ir, {{w24(0xB29FD0), 48, 1}}), "sync: Bật sau đồng bộ mang quạt Thấp (B29FD0)"); }
+
+  // 35. Đèn hiển thị `light` (ƯỚC TÍNH). Quy luật [người dùng 2026-12-03]: đèn tắt thì đổi nhiệt không bíp;
+  //     tắt rồi bật bằng nút Nguồn đèn sáng lại; hẹn Bật khi máy đang tắt thì đèn sáng lại; bấm Light đảo đèn;
+  //     hẹn Bật tới giờ khi máy ĐÃ chạy sẵn thì đèn không sáng lại.
+  { const uint64_t kLight = 0xB54AF50AA55AULL;
+    Rig r;
+    CHECK(r.ac.state().light, "[thiết kế] mặc định đèn sáng");
+    r.ac.light(); CHECK(!r.ac.state().light && seq(r.ir, {{kLight,48,1}}), "Light đảo cờ: sáng -> tắt");
+    r.ac.light(); CHECK(r.ac.state().light, "Light đảo cờ: tắt -> sáng");
+    r.ac.light();  // đèn tắt
+    IRsend i1; AcController b1; b1.begin(i1, testNow);
+    CHECK(!b1.state().light && i1.log.empty(), "NVS: cờ light lưu/nạp (tắt), không phát IR");
+    r.ac.setClimate(1,0,26); r.ac.setPower(true);
+    CHECK(r.ac.state().light, "[người dùng 2026-12-03] máy tắt -> Bật bằng nút Nguồn: đèn sáng lại");
+    r.ac.light(); r.ac.setClimate(1,0,27);
+    CHECK(!r.ac.state().light, "[người dùng 2026-12-03] đèn tắt: đổi nhiệt không đổi đèn");
+    r.ac.setPower(true);
+    CHECK(!r.ac.state().light, "[người dùng 2026-12-03] ESP32 đã nghĩ máy chạy: bấm Bật không đặt đèn sáng");
+    r.ac.setPower(false); r.ac.setPower(true);
+    CHECK(r.ac.state().light, "[người dùng 2026-12-03] tắt rồi bật: đèn sáng lại"); }
+  // Hẹn "Lúc hh:mm" Bật
+  { Rig r; r.ac.setClimate(1,0,26); r.ac.setSchedule(11*60, -1); r.ac.light(); r.clear();   // máy tắt, đèn tắt
+    at(r, L(0,11,0));
+    CHECK(r.ac.state().power && r.ac.state().light, "[người dùng 2026-12-03] hẹn Bật Lúc hh:mm khi máy tắt: đèn sáng lại");
+    Rig q; coolOn(q); q.ac.setSchedule(11*60, -1); q.ac.light(); q.clear();                      // máy đã chạy, đèn tắt
+    at(q, L(0,11,0));
+    CHECK(q.ac.state().power && !q.ac.state().light, "[người dùng 2026-12-03] hẹn Bật tới giờ khi máy đã chạy sẵn: đèn không sáng lại");
+    Rig z; z.ac.setClimate(1,0,26); z.ac.setSchedule(11*60, -1); z.ac.light();
+    Boot lost(L(0,12,0));
+    CHECK(!lost.ac.state().power && !lost.ac.state().light, "hẹn Bật bị lỡ: máy không bật nên đèn không đổi"); }
+  // Hẹn "Sau X giờ" Bật
+  { Rig r; r.ac.setClimate(1,0,26); r.ac.setTimers(30,0); r.ac.light();      // máy tắt, đèn tắt
+    at(r, kT0 + 1800);
+    CHECK(r.ac.state().power && r.ac.state().light, "[người dùng 2026-12-03] hẹn Bật Sau X giờ khi máy tắt: đèn sáng lại");
+    Rig q; coolOn(q); q.ac.setTimers(30,0); q.ac.light();                       // ESP32 nghĩ máy đang chạy
+    at(q, kT0 + 1800);
+    CHECK(q.ac.state().power && !q.ac.state().light, "hẹn Bật Sau X giờ khi ESP32 nghĩ máy đã chạy: đèn không đổi"); }
+  // Đồng bộ nhập tay ghi đè light, không phát IR, lưu NVS
+  { Rig r; coolOn(r);
+    CHECK(r.ac.syncState(true, 1, 0, 26, false, false, false, false, false) == nullptr && !r.ac.state().light && r.ir.log.empty(), "sync: khai đèn tắt, không phát IR");
+    Boot b(kT0); CHECK(!b.ac.state().light, "sync: light qua khởi động lại");
+    CHECK(r.ac.syncState(true, 1, 0, 26, false, false, false, true, false) == nullptr && r.ac.state().light, "sync: khai đèn sáng"); }
+  // autoSetTemp: Light một lần trước lần chỉnh đầu tiên, các lần sau không bíp
+  { const uint64_t kLight = 0xB54AF50AA55AULL;
+    Rig r; coolOn(r);
+    CHECK(r.ac.autoSetTemp(25) == nullptr && seq(r.ir, {{kLight,48,1},{w24(0xB2BFC0),48,1}}) && !r.ac.state().light && r.ac.state().temp == 25,
+          "[thiết kế] autoSetTemp khi đèn sáng: Light rồi khung nhiệt, đèn coi như tắt");
+    r.clear(); CHECK(r.ac.autoSetTemp(24) == nullptr && seq(r.ir, {{w24(0xB2BF40),48,1}}), "[thiết kế] lần chỉnh sau: không gửi Light");
+    r.ac.light(); r.clear();
+    CHECK(r.ac.autoSetTemp(23) == nullptr && seq(r.ir, {{kLight,48,1},{w24(0xB2BF50),48,1}}), "đèn bị bật lại bằng tay: lần chỉnh sau gửi Light lần nữa");
+    Rig o; CHECK(o.ac.autoSetTemp(25) != nullptr && o.ir.log.empty(), "autoSetTemp khi máy tắt bị từ chối, không phát IR");
+    Rig c; coolOn(c); c.ac.setClean(true); c.clear();
+    CHECK(c.ac.autoSetTemp(25) != nullptr && c.ir.log.empty(), "autoSetTemp khi Clean bị từ chối, không phát IR");
+    Rig x; coolOn(x);
+    CHECK(x.ac.autoSetTemp(31) != nullptr && x.ac.autoSetTemp(16) != nullptr && x.ir.log.empty() && x.ac.state().light, "autoSetTemp ngoài 17-30 bị từ chối, không phát Light");
+    Rig t; coolOn(t); t.ac.setTimers(0,120); t.clear(); t.ac.light(); t.ac.light(); t.clear();
+    CHECK(t.ac.autoSetTemp(25) == nullptr && t.ac.state().off_timer == 120 && t.ac.state().t_start == kT0, "autoSetTemp giữ hẹn giờ và mốc t_start"); }
 
 
   printf("%d/%d dat\n", pass, pass + fail);

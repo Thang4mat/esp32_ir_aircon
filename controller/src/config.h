@@ -49,6 +49,22 @@
 // Chống lặp log: tối đa một dòng log "từ chối gói" trong khoảng này.
 #define SENSOR_REJECT_LOG_INTERVAL_MS 10000UL
 
+// "Tự điều chỉnh theo nhiệt độ phòng" (room_adjust.h): chỉ chỉnh nhiệt độ CÀI ĐẶT của máy, không
+// tự bật/tắt. Nhiệt độ tính theo x100 (°C), mục tiêu theo x10 (265 = 26,5°C).
+// Vùng giữ nguyên: phòng nằm trong mục tiêu ± ROOM_ADJUST_BAND_X100 thì không chỉnh. Nếu phòng vẫn
+// dao động quanh mục tiêu thì tăng vùng; nếu đáp ứng chậm thì chỉnh thời gian chờ (cần thử máy thật).
+#define ROOM_ADJUST_BAND_X100 70
+// Chờ giữa hai lần chỉnh, và sau MỌI thay đổi trạng thái máy (lệnh tay, hẹn giờ, lần chỉnh trước).
+#define ROOM_ADJUST_WAIT_MS 600000UL
+// Chỉ tự chỉnh khi nhiệt độ cài đặt nằm trong khoảng này; chạm biên thì dừng.
+#define ROOM_ADJUST_TEMP_MIN 22
+#define ROOM_ADJUST_TEMP_MAX 28
+// Mục tiêu nhiệt độ phòng: mặc định, dải, bước (x10). Lưu NVS.
+#define ROOM_TARGET_DEFAULT_X10 260
+#define ROOM_TARGET_MIN_X10 200
+#define ROOM_TARGET_MAX_X10 300
+#define ROOM_TARGET_STEP_X10 5
+
 // ---------------------------------------------------------------------------
 // GHI CHU PHAN CUNG MACH PHAT IR (tham khao khi doi linh kien, khong dung trong
 // code — cac gia tri nay chi anh huong dong dien thuc te qua LED, khong lien
